@@ -61,6 +61,8 @@ public final class LorePopupManager {
 
     public static void setLeftDown(boolean down) { leftDown = down; }
 
+    public static boolean isLeftDown() { return leftDown; }
+
     // 屏幕空间的小粒子（点击反馈）
     private static final class Spark {
         double x, y, vx, vy;

@@ -2,17 +2,49 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。版本号格式：`MAJOR.MINOR.PATCH-r<构建号>`。
 
+## [2.0.4] - 2026-11-27
+
+### 新增
+- 服务端按在线玩家轮流执行 `/trigger ViewStats`，普通两人队伍间隔约半秒、单人约 20 秒轮询一次属性**名称**；属性**数值**仍按服务端原有频率推送。
+- 新增 `ViewStatsModePayload`，由服务端告知客户端是否允许自动查询；新增 `EnemyBossBarsPayload` 下发敌人是否为 Boss，供顶部血条筛选使用。
+- 新增 `stats/` 共用包（`LocalStats`、`DamageSnapshot`、`KillSnapshot`、`TakenSnapshot`、`StageKey`、`StageNames`）与 `storage/` 持久化包（`SafeFile` 原子写、`LatestSaveWriter`）。
+- 新增 `DatapackStatStatuses`：读取数据包 `data/ctt-health-display/stats/statuses.json`，支持自定义属性状态与译名；新增 `STATUS_TRANSLATIONS.md` 说明格式。
+
+### 调整
+- 切关后的统计保存延后约一秒并合并相邻请求；客户端统计序列化与写盘移到后台，服务端存档复用已归档数据，关服 / 退出时补写最后一份快照。
+- 退出世界时清理临时统计与血条缓存，旧计分项可被释放；客户端全局累计仍跨服务器保留。
+- 队友血条先跳过画面外目标、敌人血条先做屏幕范围判断，两者短期复用遮挡结果（`HeadBarVisibilityCache`）；服务端敌人血量扫描分摊到不同游戏刻。
+- 移除 `server/ScoreDeltaTracker` 与 `server/StageKey`（关卡键迁入 `stats/StageKey`）。
+
+## [2.0.3] - 2026-11-27
+
+### 调整
+- 服务端自动执行 `trigger ViewStats` 查询属性名称的间隔由 60 秒缩短到 20 秒；属性数值仍由服务端持续推送，默认每秒检查一次变化。
+
 ## [2.0.2] - 2026-11-27
 
 ### 新增
+- 客户端与服务端都更新后，属性数值由服务端持续推送，默认每秒检查一次变化；地图允许查询时，首次及之后每隔 60 秒自动执行 `/trigger ViewStats`，从回复补充属性名称，自动查询结果不刷屏。
 - 分关表（DPS 表）优先使用进入地牢时屏幕中央的副标题作为关卡名；主标题与副标题先后到达均可配对，缺少副标题时沿用原有名称来源，关卡名随统计记录一并保存。
 - 队友列表与属性面板可各自选择左对齐 / 右对齐（`teammateAlignRight` / `statsAlignRight`），方便贴到屏幕对应一侧。
 - 标题与副标题各自独立的水平位置、垂直位置、大小与透明度设置（`titleOffsetX/Y`、`subtitleOffsetX/Y`、`titleSize`、`subtitleSize`、`titleOpacity`、`subtitleOpacity`）；旧配置的共用位置迁移并沿用到两行。
+- 盾牌冷却条新增「盾牌冷却结束后隐藏」（`hideShieldWhenReady`）。
+- 隐藏敌人顶部血条时，可分别保留 Boss 或普通敌人的顶部血条（`showBossBarsWhenHidden` / `showNormalMobBarsWhenHidden`），类型由服务端按地图选中的敌人识别。
+- 简体中文属性面板内置 28 个状态名称，兼容旧服务端输出；地图作者可在数据包 `data/ctt-health-display/stats/statuses.json` 追加状态与译名，重载数据包后生效。
 - 模组列表内的介绍、安装指引、快捷键说明与历史更新记录（`META-INF/cake-tower-hud/RELEASE.md`、`CHANGELOG.md`）。
 
 ### 调整
 - 「队友血条长度」改为 30–100 的滑块（步进 2），仅影响队友头顶血条长度，心形图案仍按默认长度 80 绘制。
 - 分关表按实际显示宽度裁剪过长名称，为玩家头像与名字留出空间。
+- 客户端与专用服务器共用关卡名称与统计快照定义，各自加载对应逻辑。
+- 修改全服伤害 / 承伤广播阈值需要管理员权限；个人广播订阅仍可自行切换。同步包先验证列表数量与文本长度。
+
+### 修复
+- P95 伤害过滤窗口在填充与换入最大值时的排序错误；计分板直接比较写入前后的数值，长时间闲置怪物挨的第一下也参与统计。
+- 单人切换世界时清空上一份存档的历史与关卡缓存；配置与统计改为先写临时文件再一次替换，读坏的原文件会保留并在日志中说明暂停写入原因。
+- 分页进度的词条卡片盖住调试提示的问题；开启调试提示后可在悬停时查看进度 ID 与完成条件。
+
+## [2.0.1] - 2026-11-27
 
 ## [2.0.1] - 2026-11-27
 

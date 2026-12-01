@@ -1,5 +1,6 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.StageKey;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.NbtIo;
@@ -17,9 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import com.ctt.healthdisplay.storage.LatestSaveWriter;
 
 /**
  * v6.6.1 · M2 · 三家 stats 的 NBT 持久化层。
@@ -47,14 +46,13 @@ import java.util.concurrent.TimeUnit;
  * <ol>
  *   <li>SERVER_STARTED 之后立刻 {@link #load(MinecraftServer)}</li>
  *   <li>END_SERVER_TICK 节流（{@link #SAVE_INTERVAL_MS}）{@link #onTickEnd}</li>
- *   <li>{@link StageBoundaryDispatcher#onStageExit} 同步 {@link #saveNow}</li>
- *   <li>{@link StageBoundaryDispatcher#onSessionChange} → {@link #archiveAndReset}（归档 + reset + 立即写）</li>
+ *   <li>过关和会话切换时合并相邻的保存请求，约一秒后取快照。</li>
+ *   <li>会话切换时先归档旧数据，再重置统计。</li>
  *   <li>SERVER_STOPPING 收尾 {@link #saveNow}</li>
  * </ol>
  *
  * <h2>线程安全</h2>
- * <p>所有公开方法都仅由 server tick 线程 / lifecycle 线程调用（fabric event 事件保证），
- * 内部状态 {@code dirty} / {@code historyCache} 用 {@code volatile} + 同步块兜底。
+ * <p>游戏线程负责统计和快照。后台线程只读已提交的快照，负责压缩和写盘。
  *
  * <h2>归档语义（用户 2026-04-26 拍板）</h2>
  * <ul>
@@ -77,10 +75,10 @@ public final class StatsPersistenceManager {
     /** 相对世界根的文件路径（与 plan §4.4 一致）。 */
     public static final String FILE_REL_PATH = "data/ctt_stats.dat";
 
-    private static volatile MinecraftServer server;
-    private static volatile long lastSaveMs = 0L;
-    /** 仅作"是否值得写"的弱提示；当前实现不依赖此字段做正确性，只是减少无意义 IO。 */
-    private static volatile boolean dirty = false;
+    private static com.ctt.healthdisplay.storage.SafeFile saveFile;
+    private static long lastSaveMs;
+    private static long stageSaveDueMs;
+    private static LatestSaveWriter writer;
 
     /**
      * history[] 内存副本。
@@ -93,33 +91,7 @@ public final class StatsPersistenceManager {
      */
     private static final LinkedList<CompoundTag> historyCache = new LinkedList<>();
 
-    /**
-     * v8.0.0 · 异步写盘 executor。单线程串行：保证多次 saveNow 的写顺序 = 提交顺序，
-     * 不会出现两次 writeCompressed 并发 corrupt 文件。daemon + 最低优先级，避免拖慢游戏。
-     *
-     * <p>懒初始化（{@link #getIoExecutor}）；{@link #onServerStopping} 时 shutdown，
-     * 同 JVM 重新启动新世界（集成游戏）会自动重建。
-     */
-    private static volatile ExecutorService ioExecutor;
-    private static final Object IO_LOCK = new Object();
-
     private StatsPersistenceManager() {}
-
-    private static ExecutorService getIoExecutor() {
-        ExecutorService e = ioExecutor;
-        if (e != null && !e.isShutdown()) return e;
-        synchronized (IO_LOCK) {
-            if (ioExecutor == null || ioExecutor.isShutdown()) {
-                ioExecutor = Executors.newSingleThreadExecutor(r -> {
-                    Thread t = new Thread(r, "ctt-stats-persist-io");
-                    t.setDaemon(true);
-                    t.setPriority(Thread.MIN_PRIORITY);
-                    return t;
-                });
-            }
-            return ioExecutor;
-        }
-    }
 
     // =========================================================================
     //  Lifecycle hooks
@@ -131,18 +103,31 @@ public final class StatsPersistenceManager {
      * setFrozen(true)，玩家进战斗关 dispatcher 会自动解冻）。
      */
     public static void load(MinecraftServer s) {
-        server = s;
-        Path f = filePath();
-        if (f == null || !Files.exists(f)) {
-            LOGGER.info("[CTT Persist] no ctt_stats.dat at {} (fresh start)", f);
-            return;
-        }
+        historyCache.clear();
+        StageBoundaryDispatcher.resetForWorld();
+        lastSaveMs = System.currentTimeMillis();
+        stageSaveDueMs = 0;
+        Path f = filePath(s);
+        saveFile = f == null ? null : new com.ctt.healthdisplay.storage.SafeFile(f);
+        if (saveFile == null) return;
         try {
-            CompoundTag root = NbtIo.readCompressed(f, NbtAccounter.unlimitedHeap());
-            if (root == null || root.isEmpty()) {
-                LOGGER.warn("[CTT Persist] ctt_stats.dat empty/null, fresh start.");
-                return;
-            }
+            saveFile.load(path -> {
+                CompoundTag root = NbtIo.readCompressed(path, NbtAccounter.create(64L * 1024 * 1024));
+                if (root == null || root.getCompound("session").isEmpty()) {
+                    throw new IOException("缺少有效的统计会话数据");
+                }
+                restore(root);
+                return root;
+            });
+        } catch (IOException ex) {
+            LOGGER.warn(ex.getMessage(), ex);
+            historyCache.clear();
+            StageBoundaryDispatcher.restoreGameId(0);
+            restoreSession(new CompoundTag());
+        }
+    }
+
+    private static void restore(CompoundTag root) {
             int v = root.contains("version") ? root.getIntOr("version", 0) : 0;
             if (v != VERSION) {
                 LOGGER.warn("[CTT Persist] ctt_stats.dat version {} ≠ expected {}; reading best-effort.", v, VERSION);
@@ -150,45 +135,39 @@ public final class StatsPersistenceManager {
             int gid = root.contains("currentGameId") ? root.getIntOr("currentGameId", 0) : 0;
             StageBoundaryDispatcher.restoreGameId(gid);
 
-            CompoundTag session = root.getCompoundOrEmpty("session");
-            PlayerDamageStats.fromNbt(session.getCompoundOrEmpty("damage"));
-            PlayerKillStats.fromNbt(session.getCompoundOrEmpty("kill"));
-            PlayerTakenStats.fromNbt(session.getCompoundOrEmpty("taken"));
-            StageBoundaryDispatcher.timeTablesFromNbt(session.getCompoundOrEmpty("stage"));
-
-            historyCache.clear();
+            restoreSession(root.getCompoundOrEmpty("session"));
             ListTag hist = root.getListOrEmpty("history");
-            for (int i = 0; i < hist.size(); i++) {
+            for (int i = Math.max(0, hist.size() - HISTORY_CAP); i < hist.size(); i++) {
                 historyCache.add(hist.getCompoundOrEmpty(i).copy());
             }
-
             LOGGER.info("[CTT Persist] loaded ctt_stats.dat: version={}, gameId={}, history={}",
                     v, gid, historyCache.size());
-        } catch (IOException e) {
-            LOGGER.warn("[CTT Persist] read ctt_stats.dat failed ({}); fresh start.", e.toString());
-        } catch (Throwable t) {
-            LOGGER.warn("[CTT Persist] decode ctt_stats.dat threw {}; fresh start.", t.toString());
+    }
+
+    private static void restoreSession(CompoundTag session) {
+        PlayerDamageStats.fromNbt(session.getCompoundOrEmpty("damage"));
+        PlayerKillStats.fromNbt(session.getCompoundOrEmpty("kill"));
+        PlayerTakenStats.fromNbt(session.getCompoundOrEmpty("taken"));
+        StageBoundaryDispatcher.timeTablesFromNbt(session.getCompoundOrEmpty("stage"));
+    }
+
+    /**
+     * 定期保存。关卡切换时等过场开始后再取快照，并合并临近的保存请求。
+     */
+    public static void onTickEnd(MinecraftServer s) {
+        if (saveFile == null) return;
+        long now = System.currentTimeMillis();
+        if (stageSaveDueMs != 0 ? now >= stageSaveDueMs : now - lastSaveMs >= SAVE_INTERVAL_MS) {
+            saveNow();
         }
     }
 
-    /**
-     * END_SERVER_TICK 注册：每 {@link #SAVE_INTERVAL_MS} ms 写一次。
-     * dirty 标记仅作"加速跳过"，没置 dirty 也会按时间到时落盘
-     * （防御性：避免某条写入路径忘记 markDirty 导致永不持久）。
-     */
-    public static void onTickEnd(MinecraftServer s) {
-        long now = System.currentTimeMillis();
-        if (now - lastSaveMs < SAVE_INTERVAL_MS) return;
-        saveNow();
+    public static void onStageExit(StageKey key) {
+        requestSave();
     }
 
-    /**
-     * 关卡退出立即写盘（保证关结束的最后那批数据落地，避免崩服务器丢一关）。
-     * 由 {@link StageBoundaryDispatcher#onStageExit} 注册的 listener 调用。
-     */
-    public static void onStageExit(StageKey key) {
-        markDirty();
-        saveNow();
+    private static void requestSave() {
+        if (stageSaveDueMs == 0) stageSaveDueMs = System.currentTimeMillis() + 1_000;
     }
 
     /**
@@ -197,7 +176,7 @@ public final class StatsPersistenceManager {
      */
     public static void onSessionChange() {
         archiveAndReset();
-        saveNow();
+        requestSave();
     }
 
     /**
@@ -211,25 +190,12 @@ public final class StatsPersistenceManager {
         try {
             saveNow();
         } finally {
-            ExecutorService e = ioExecutor;
-            if (e != null) {
-                e.shutdown();
-                try {
-                    if (!e.awaitTermination(5, TimeUnit.SECONDS)) {
-                        LOGGER.warn("[CTT Persist] async write didn't finish in 5s on shutdown; data may be incomplete.");
-                        e.shutdownNow();
-                    }
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    e.shutdownNow();
-                }
-                ioExecutor = null;
-            }
-            server = null;
+            if (writer != null && !writer.close()) LOGGER.warn("统计保存未能在服务器关闭前完成");
+            writer = null;
+            saveFile = null;
+            historyCache.clear();
         }
     }
-
-    public static void markDirty() { dirty = true; }
 
     // =========================================================================
     //  Save / archive
@@ -246,12 +212,12 @@ public final class StatsPersistenceManager {
      * 不会发生两次写并发 corrupt 文件。失败仅日志，不阻断游戏。
      */
     public static synchronized void saveNow() {
-        MinecraftServer s = server;
-        if (s == null) return;
-        Path f = filePath();
-        if (f == null) return;
+        var file = saveFile;
+        if (file == null) return;
 
         // ─── 主线程：构造 NBT 快照（必须同步，stats 只能在主线程读）
+        lastSaveMs = System.currentTimeMillis();
+        stageSaveDueMs = 0;
         final CompoundTag root;
         try {
             root = buildRoot();
@@ -260,23 +226,8 @@ public final class StatsPersistenceManager {
             return;
         }
 
-        // 立即推进节流时间戳：避免下一次 onTickEnd 因 IO 还没回来又重复构造一份。
-        lastSaveMs = System.currentTimeMillis();
-        dirty = false;
-
-        // ─── 后台：gzip + 磁盘写。root 是新对象，不与主线程后续状态共享，跨线程安全。
-        getIoExecutor().execute(() -> writeRootAsync(f, root));
-    }
-
-    private static void writeRootAsync(Path f, CompoundTag root) {
-        try {
-            Files.createDirectories(f.getParent());
-            NbtIo.writeCompressed(root, f);
-        } catch (IOException e) {
-            LOGGER.warn("[CTT Persist] async write ctt_stats.dat failed: {}", e.toString());
-        } catch (Throwable t) {
-            LOGGER.warn("[CTT Persist] async encode ctt_stats.dat threw: {}", t.toString());
-        }
+        if (writer == null) writer = new LatestSaveWriter("ctt-stats-persist-io");
+        writer.submit(() -> file.save(path -> NbtIo.writeCompressed(root, path)));
     }
 
     /**
@@ -341,7 +292,8 @@ public final class StatsPersistenceManager {
         root.put("session", session);
 
         ListTag hist = new ListTag();
-        for (CompoundTag e : historyCache) hist.add(e.copy());
+        // 归档写成后不再修改。快照只复制列表，后台与游戏线程可同时读取归档条目。
+        for (CompoundTag e : historyCache) hist.add(e);
         root.put("history", hist);
 
         return root;
@@ -351,9 +303,7 @@ public final class StatsPersistenceManager {
     //  Internal · path helper
     // =========================================================================
 
-    private static Path filePath() {
-        MinecraftServer s = server;
-        if (s == null) return null;
+    private static Path filePath(MinecraftServer s) {
         try {
             return s.getWorldPath(LevelResource.ROOT).resolve(FILE_REL_PATH);
         } catch (Throwable t) {

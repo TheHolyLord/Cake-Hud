@@ -1,5 +1,7 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.StageKey;
+import com.ctt.healthdisplay.stats.TakenSnapshot;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.ListTag;
@@ -60,31 +62,6 @@ public final class PlayerTakenStats {
             this.name = name;
         }
     }
-
-    /** 单玩家快照行。 */
-    public record PlayerRow(
-            UUID uuid,
-            String name,
-            long taken,
-            int events,
-            int maxHit,
-            long lastTakenTick
-    ) {
-        public double avg() { return events > 0 ? (double) taken / events : 0.0; }
-    }
-
-    /** 整体快照。 */
-    public record Snapshot(
-            boolean live,
-            boolean frozen,
-            long startTick,
-            long startMs,
-            long durationMs,
-            List<PlayerRow> players,
-            long totalTaken,
-            int totalEvents,
-            int totalMaxHit
-    ) {}
 
     private static final Map<UUID, Entry> entries = new ConcurrentHashMap<>();
     private static final AtomicBoolean live = new AtomicBoolean(false);
@@ -189,8 +166,8 @@ public final class PlayerTakenStats {
     //  读取路径（渲染端）
     // =========================================================================
 
-    public static Snapshot snapshot() {
-        List<PlayerRow> rows = new ArrayList<>(entries.size());
+    public static TakenSnapshot snapshot() {
+        List<TakenSnapshot.Row> rows = new ArrayList<>(entries.size());
         long totalTaken = 0;
         int totalEvents = 0;
         int totalMaxHit = 0;
@@ -199,19 +176,19 @@ public final class PlayerTakenStats {
             long t = e.taken.get();
             int ev = e.events.get();
             int mh = e.maxHit.get();
-            rows.add(new PlayerRow(e.uuid, e.name, t, ev, mh, e.lastTakenTick.get()));
+            rows.add(new TakenSnapshot.Row(e.uuid, e.name, t, ev, mh, e.lastTakenTick.get()));
             totalTaken += t;
             totalEvents += ev;
             if (mh > totalMaxHit) totalMaxHit = mh;
         }
 
-        rows.sort(Comparator.comparingLong(PlayerRow::taken).reversed());
+        rows.sort(Comparator.comparingLong(TakenSnapshot.Row::taken).reversed());
 
         long now = System.currentTimeMillis();
         long startedAt = startMs.get();
         long dur = startedAt > 0 ? (now - startedAt) : 0;
 
-        return new Snapshot(
+        return new TakenSnapshot(
                 live.get(), frozen.get(),
                 startTick.get(), startedAt, dur,
                 Collections.unmodifiableList(rows),
@@ -232,19 +209,19 @@ public final class PlayerTakenStats {
     }
 
     /** v6.6.0 · M1 · 单关切片快照。 */
-    public static Snapshot snapshotOf(StageKey stageKey) {
+    public static TakenSnapshot snapshotOf(StageKey stageKey) {
         StageState bucket = stageKey == null ? null : stageBuckets.get(stageKey);
         long now = System.currentTimeMillis();
         long startedAt = startMs.get();
         long dur = startedAt > 0 ? (now - startedAt) : 0;
         if (bucket == null) {
-            return new Snapshot(
+            return new TakenSnapshot(
                     live.get(), frozen.get(),
                     startTick.get(), startedAt, dur,
                     Collections.emptyList(), 0, 0, 0
             );
         }
-        List<PlayerRow> rows = new ArrayList<>(bucket.entries.size());
+        List<TakenSnapshot.Row> rows = new ArrayList<>(bucket.entries.size());
         long totalTaken = 0;
         int totalEvents = 0;
         int totalMaxHit = 0;
@@ -252,13 +229,13 @@ public final class PlayerTakenStats {
             long t = e.taken.get();
             int ev = e.events.get();
             int mh = e.maxHit.get();
-            rows.add(new PlayerRow(e.uuid, e.name, t, ev, mh, e.lastTakenTick.get()));
+            rows.add(new TakenSnapshot.Row(e.uuid, e.name, t, ev, mh, e.lastTakenTick.get()));
             totalTaken += t;
             totalEvents += ev;
             if (mh > totalMaxHit) totalMaxHit = mh;
         }
-        rows.sort(Comparator.comparingLong(PlayerRow::taken).reversed());
-        return new Snapshot(
+        rows.sort(Comparator.comparingLong(TakenSnapshot.Row::taken).reversed());
+        return new TakenSnapshot(
                 live.get(), frozen.get(),
                 startTick.get(), startedAt, dur,
                 Collections.unmodifiableList(rows),

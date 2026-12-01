@@ -60,6 +60,8 @@
 | `hidePersonalBar` | bool | `true` | 隐藏自身 Boss 栏 |
 | `hideTeamBar` | bool | `true` | 隐藏队友 Boss 栏 |
 | `hideMobBars` | bool | `false` | 隐藏怪物 Boss 栏 |
+| `showBossBarsWhenHidden` | bool | `false` | 隐藏敌人顶部血条时仍保留 Boss 的顶部血条 |
+| `showNormalMobBarsWhenHidden` | bool | `false` | 隐藏敌人顶部血条时仍保留普通敌人的顶部血条 |
 | `hideHudOnBerserk` | bool | `true` | 癫狂状态隐藏全部模组 HUD（不在 ModMenu 暴露，手改 JSON + `/ctthd reload`） |
 
 ### 盾牌冷却与箭矢预览
@@ -67,6 +69,7 @@
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `showShieldCooldown` | bool | `true` | 盾牌冷却提示 |
+| `hideShieldWhenReady` | bool | `false` | 盾牌冷却结束后隐藏提示 |
 | `shieldHorizontal` | bool | `false` | `true` 横向长条 / `false` 竖向指示器 |
 | `shieldSize` | int | `100` | 指示器尺寸（百分比） |
 | `shieldOpacity` | int | `65` | 不透明度（0–100） |
@@ -105,19 +108,53 @@
 
 ## 服务端 `ctt-health-display-server.json`
 
-| 字段 | 说明 |
-| --- | --- |
-| `broadcastDamageInChat` | 聊天栏广播伤害 |
-| `broadcastKillsInChat` | 聊天栏广播击杀 |
-| `broadcastTakenInChat` | 聊天栏广播承伤 |
-| `broadcastStageReportInChat` | 每关战绩广播 |
-| `broadcastTakenThreshold` | 承伤广播阈值（≥ 该值才广播） |
-| `useRedHeartsTally` | 以 RedHearts 作为主数据源 |
-| `filterInitHpJumps` | 过滤初始血量跳变 |
-| `initHpJumpValues` | 初始血量列表 |
-| `filterSuspectVictims` | 过滤可疑受害者大数 |
-| `suspectVictims` | 可疑受害者名单 |
-| `suspectVictimDamageThreshold` | 可疑受害者阈值 |
-| `collectMagumTrials` | Magum Trials 分关采集 |
+### 同步推送
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `serverPushStatsEnabled` | bool | `true` | 持续推送属性数值 |
+| `serverPushStatsIntervalTicks` | int | `20` | 属性推送间隔（tick，20 ≈ 1 秒） |
+| `serverPushTeamHeartsEnabled` | bool | `true` | 推送全队分层心 |
+| `serverPushTeamHeartsIntervalTicks` | int | `4` | 分层心推送间隔（tick） |
+
+> 属性**名称**由服务端按在线玩家轮流执行 `/trigger ViewStats` 补全（2.0.4 起），不再由客户端高频查询。
+
+### 广播
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `broadcastDamageInChat` | bool | `false` | 聊天栏广播伤害 |
+| `broadcastKillsInChat` | bool | `false` | 聊天栏广播击杀 |
+| `broadcastTakenInChat` | bool | `false` | 聊天栏广播承伤 |
+| `broadcastStageReportInChat` | bool | `false` | 每关战绩广播 |
+| `broadcastTakenThreshold` | int | `0` | 承伤广播阈值（≥ 该值才广播） |
+| `broadcastDamageThreshold` | int | `0` | 伤害广播阈值 |
+
+> 修改全服广播阈值需要管理员权限；个人订阅仍可自行开关。
+
+### 统计过滤
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `useRedHeartsTally` | bool | `true` | 以 RedHearts 作为主数据源 |
+| `filterEnabled` | bool | `true` | 过滤总开关 |
+| `lowDamageFloor` | int | `3` | 低伤过滤下限 |
+| `defenceExclusionThreshold` | int | `50` | 护甲免伤判定阈值 |
+| `lowNoiseWeaponWhitelist` | string[] | `nutStickLaser`、`ak47` | 低噪声武器白名单 |
+| `lowNoiseWhitelistRadius` | double | `16.0` | 白名单作用半径 |
+| `filterPhysicalCeil` / `physicalCeilMultiplier` | bool/int | `true` / `3` | 物理伤害上限过滤及倍率 |
+| `filterStateBoundary` / `sessionBoundaryGuardTicks` | bool/int | `false` / `5` | 状态边界过滤与保护 tick |
+| `filterDuplicateReplay` | bool | `false` | 过滤重复回放伤害 |
+| `filterInitHpJumps` / `initHpJumpValues` | bool/int[] | `true` / `1000,9000,10000,100000` | 过滤初始血量跳变 |
+| `filterSuspectVictims` / `suspectVictims` / `suspectVictimDamageThreshold` | bool/string[]/int | `true` / `幽匿骷髅`、`幽匿僵尸` / `800` | 可疑受害者大数过滤 |
+| `suspectVictimTags` | string[] | `Coffin`、`Prop`、`NPC`、`TestDummy`、`Debug` | 可疑受害者标签 |
+| `blockedStages` | string[] | `dungeon:47` | 不统计的关卡 |
+| `useDamageBuffer` / `bufferDelayTicks` / `bufferMaxSize` | bool/int/int | `true` / `2` / `4096` | 伤害缓冲延迟与上限 |
+| `p95OutlierEnabled` | bool | `true` | P95 离群值过滤 |
+| `p95WindowSize` / `p95MinSamples` / `p95OutlierMultiplier` | int | `100` / `20` / `3` | P95 窗口、最小样本与离群倍率 |
+| `outlierAbsoluteFloor` | int | `800` | 离群判定绝对下限 |
+| `dpsActiveMultiplier` | double | `1.5` | DPS 活跃倍率 |
+| `collectMagumTrials` | bool | `true` | Magum Trials 分关采集 |
+| `configVersion` | int | `0` | 配置版本标记，供迁移使用 |
 
 旧客户端配置中的服务端字段会在首次启动时迁移到本文件，残留 key 被 GSON 静默丢弃。

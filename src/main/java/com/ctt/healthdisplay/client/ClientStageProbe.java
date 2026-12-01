@@ -5,7 +5,7 @@ import com.ctt.healthdisplay.hud.ClientStageLocation;
 import com.ctt.healthdisplay.hud.StageLocation;
 import com.ctt.healthdisplay.mixin.BossBarHudAccessor;
 import com.ctt.healthdisplay.network.StagePayload;
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.BossEvent;
 import net.minecraft.world.scores.ScoreHolder;

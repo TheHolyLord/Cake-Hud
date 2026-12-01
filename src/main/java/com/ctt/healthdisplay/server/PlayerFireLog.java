@@ -100,6 +100,11 @@ public final class PlayerFireLog {
      */
     private static final Map<String, Integer> lastValueCache = new ConcurrentHashMap<>();
 
+    static void reset() {
+        perPlayer.clear();
+        lastValueCache.clear();
+    }
+
     /**
      * 单次开火事件。
      *

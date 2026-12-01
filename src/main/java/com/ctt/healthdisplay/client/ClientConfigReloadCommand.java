@@ -26,17 +26,21 @@ public final class ClientConfigReloadCommand {
         dispatcher.register(LiteralArgumentBuilder.<FabricClientCommandSource>literal("ctthd")
                 .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("reload")
                         .executes(ctx -> {
-                            boolean hadFile = ModConfig.reload();
+                            var result = ModConfig.reload();
                             FabricClientCommandSource src = ctx.getSource();
+                            if (result == ModConfig.ReloadResult.FAILED) {
+                                src.sendError(Component.translatable("ctt-health-display.command.reload.failed"));
+                                return 0;
+                            }
+                            if (result == ModConfig.ReloadResult.MISSING) {
+                                src.sendFeedback(Component.translatable("ctt-health-display.command.reload.no_file"));
+                                return 1;
+                            }
                             src.sendFeedback(Component.translatable(
                                     "ctt-health-display.command.reload.success",
                                     Component.translatable(ModConfig.INSTANCE.hideHudOnBerserk
                                             ? "ctt-health-display.config.value.on"
                                             : "ctt-health-display.config.value.off")));
-                            if (!hadFile) {
-                                src.sendFeedback(Component.translatable(
-                                        "ctt-health-display.command.reload.no_file"));
-                            }
                             return 1;
                         })));
     }

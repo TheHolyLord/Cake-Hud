@@ -168,6 +168,11 @@ public final class PlayerHitLog {
         return null;
     }
 
+    static void reset() {
+        perPlayer.clear();
+        lastValueCache.clear();
+    }
+
     /** 每 tick 末批量 GC，防止离线玩家的数据堆积。 */
     public static void gcTick(long currentTick) {
         perPlayer.entrySet().removeIf(e -> {

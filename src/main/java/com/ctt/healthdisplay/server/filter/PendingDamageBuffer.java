@@ -97,6 +97,9 @@ public final class PendingDamageBuffer {
      * @param currentTick 当前 server tick
      * @param handler     非 null；buffer 不在意 handler 内部抛异常——handler 自行 try-catch
      */
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(PendingDamageBuffer.class);
+    private static long nextFailureLogMs;
+
     public static void flush(long currentTick, FlushHandler handler) {
         if (handler == null) return;
         int delay = Math.max(0, ServerConfig.INSTANCE.bufferDelayTicks);
@@ -118,8 +121,12 @@ public final class PendingDamageBuffer {
         for (Entry e : ready) {
             try {
                 handler.handle(e, currentTick);
-            } catch (Throwable t) {
-                // 个别 entry 处理失败不应阻塞后续——记日志由 handler 侧决定，buffer 仅吃异常
+            } catch (RuntimeException ex) {
+                long now = System.currentTimeMillis();
+                if (now >= nextFailureLogMs) {
+                    nextFailureLogMs = now + 60_000;
+                    LOGGER.warn("伤害事件处理失败（tick {}，伤害 {}）", currentTick, e.damage(), ex);
+                }
             }
         }
     }

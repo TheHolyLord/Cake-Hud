@@ -1,5 +1,7 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.StageKey;
+import com.ctt.healthdisplay.stats.DamageSnapshot;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.ListTag;
@@ -89,73 +91,6 @@ public final class PlayerDamageStats {
             synchronized (layerLock) {
                 return layerCounts.clone();
             }
-        }
-    }
-
-    /**
-     * 快照（不可变）—— 渲染端一次性拿到，避免迭代时被写入干扰。
-     * v6.5.9 · 改写：grandTotal = sum(L1..L7)；L8 carry 与 L9 三子层独立暴露。
-     *
-     * @param totalConfirmed 所有玩家 confirmed 之和（= grandTotal，进度条分母）
-     * @param totalEvents 所有玩家事件总数（不含 L8 carry / L9）
-     * @param unattributedNone L9_NONE 数值
-     * @param unattributedFiltered L9_FILTER 数值（黑名单）
-     * @param unattributedHeal L9_HEAL 数值（回血）
-     * @param unattributedCarry v6.5.9 · L8 carry 兜底数值（不进玩家账户）
-     * @param unattributedNoneEvents L9_NONE 事件数
-     * @param unattributedFilteredEvents L9_FILTER 事件数
-     * @param unattributedHealEvents L9_HEAL 事件数
-     * @param unattributedCarryEvents v6.5.9 · L8 carry 事件数
-     */
-    public record Snapshot(
-            boolean live,
-            boolean frozen,
-            long startTick,
-            long startMs,
-            long durationMs,
-            List<PlayerRow> players,
-            long unattributedNone,
-            long unattributedFiltered,
-            long unattributedHeal,
-            long unattributedCarry,
-            int unattributedNoneEvents,
-            int unattributedFilteredEvents,
-            int unattributedHealEvents,
-            int unattributedCarryEvents,
-            long totalConfirmed,
-            int totalEvents,
-            int totalMaxHit,
-            long[] globalLayerCounts
-    ) {
-        /** v6.5.9 · grandTotal = sum(L1..L7) = totalConfirmed。L8 carry / L9 子层均不进。 */
-        public long grandTotal() { return totalConfirmed; }
-        /** v6.5.9 · 所有"非玩家账户"伤害合计（NONE + FILTER + HEAL + CARRY）。仅信息展示。 */
-        public long unattributedAll() {
-            return unattributedNone + unattributedFiltered + unattributedHeal + unattributedCarry;
-        }
-        /** 黑名单 + 回血合计（"被过滤的伪事件"）。供面板摘要行展示。 */
-        public long filteredTotal() {
-            return unattributedFiltered + unattributedHeal;
-        }
-        public int unattributedAllEvents() {
-            return unattributedNoneEvents + unattributedFilteredEvents
-                 + unattributedHealEvents + unattributedCarryEvents;
-        }
-    }
-
-    /** 单玩家快照行（排序后用于渲染）。v6.5.2 · 删除 shared / l8bEvents 字段。 */
-    public record PlayerRow(
-            UUID uuid,
-            String name,
-            long confirmed,
-            int events,
-            int maxHit,
-            int[] layerCounts
-    ) {
-        /** v6.5.2 · 玩家百分比 = self.confirmed / grandTotal（= sum(L1..L8)）。 */
-        public double percent(long grandTotal) {
-            if (grandTotal <= 0) return 0;
-            return 100.0 * confirmed / grandTotal;
         }
     }
 
@@ -438,8 +373,8 @@ public final class PlayerDamageStats {
     // =========================================================================
     //  读取路径（渲染端）
     // =========================================================================
-    public static Snapshot snapshot() {
-        List<PlayerRow> rows = new ArrayList<>(entries.size());
+    public static DamageSnapshot snapshot() {
+        List<DamageSnapshot.Row> rows = new ArrayList<>(entries.size());
         long totalConfirmed = 0;
         int totalEvents = 0;
         int totalMaxHit = 0;
@@ -448,13 +383,13 @@ public final class PlayerDamageStats {
             long cf = e.confirmed.get();
             int ev = e.events.get();
             int mh = e.maxHit.get();
-            rows.add(new PlayerRow(e.uuid, e.name, cf, ev, mh, e.snapshotLayers()));
+            rows.add(new DamageSnapshot.Row(e.uuid, e.name, cf, ev, mh, e.snapshotLayers()));
             totalConfirmed += cf;
             totalEvents += ev;
             if (mh > totalMaxHit) totalMaxHit = mh;
         }
 
-        rows.sort(Comparator.comparingLong(PlayerRow::confirmed).reversed());
+        rows.sort(Comparator.comparingLong(DamageSnapshot.Row::confirmed).reversed());
 
         long[] layerCountsCopy = new long[globalLayerCounts.length];
         for (int i = 0; i < globalLayerCounts.length; i++) layerCountsCopy[i] = globalLayerCounts[i].get();
@@ -463,7 +398,7 @@ public final class PlayerDamageStats {
         long startedAt = startMs.get();
         long dur = startedAt > 0 ? (now - startedAt) : 0;
 
-        return new Snapshot(
+        return new DamageSnapshot(
                 live.get(), frozen.get(),
                 startTick.get(), startedAt, dur,
                 Collections.unmodifiableList(rows),
@@ -486,13 +421,13 @@ public final class PlayerDamageStats {
      * <p>{@code stageKey == null} 或 bucket 不存在（玩家尚未进过该关）时返回空快照
      * （players 空 / totalConfirmed 0），界面应显示"暂无数据"占位。
      */
-    public static Snapshot snapshotOf(StageKey stageKey) {
+    public static DamageSnapshot snapshotOf(StageKey stageKey) {
         StageState bucket = stageKey == null ? null : stageBuckets.get(stageKey);
         if (bucket == null) {
             long now = System.currentTimeMillis();
             long startedAt = startMs.get();
             long dur = startedAt > 0 ? (now - startedAt) : 0;
-            return new Snapshot(
+            return new DamageSnapshot(
                     live.get(), frozen.get(),
                     startTick.get(), startedAt, dur,
                     Collections.emptyList(),
@@ -503,7 +438,7 @@ public final class PlayerDamageStats {
             );
         }
 
-        List<PlayerRow> rows = new ArrayList<>(bucket.entries.size());
+        List<DamageSnapshot.Row> rows = new ArrayList<>(bucket.entries.size());
         long totalConfirmed = 0;
         int totalEvents = 0;
         int totalMaxHit = 0;
@@ -511,12 +446,12 @@ public final class PlayerDamageStats {
             long cf = e.confirmed.get();
             int ev = e.events.get();
             int mh = e.maxHit.get();
-            rows.add(new PlayerRow(e.uuid, e.name, cf, ev, mh, e.snapshotLayers()));
+            rows.add(new DamageSnapshot.Row(e.uuid, e.name, cf, ev, mh, e.snapshotLayers()));
             totalConfirmed += cf;
             totalEvents += ev;
             if (mh > totalMaxHit) totalMaxHit = mh;
         }
-        rows.sort(Comparator.comparingLong(PlayerRow::confirmed).reversed());
+        rows.sort(Comparator.comparingLong(DamageSnapshot.Row::confirmed).reversed());
 
         long[] layerCountsCopy = new long[bucket.layerCounts.length];
         for (int i = 0; i < bucket.layerCounts.length; i++) layerCountsCopy[i] = bucket.layerCounts[i].get();
@@ -524,7 +459,7 @@ public final class PlayerDamageStats {
         long now = System.currentTimeMillis();
         long startedAt = startMs.get();
         long dur = startedAt > 0 ? (now - startedAt) : 0;
-        return new Snapshot(
+        return new DamageSnapshot(
                 live.get(), frozen.get(),
                 startTick.get(), startedAt, dur,
                 Collections.unmodifiableList(rows),
@@ -543,7 +478,7 @@ public final class PlayerDamageStats {
 
     // =========================================================================
     //  v6.6.0 · M3 · HUD 单玩家直读 helper
-    //  HealthBarRenderer 每帧渲染队友 stats 行调用，避免每次构建整份 Snapshot 列表。
+    //  HealthBarRenderer 每帧渲染队友 stats 行调用，避免每次构建整份 DamageSnapshot 列表。
     // =========================================================================
 
     /**

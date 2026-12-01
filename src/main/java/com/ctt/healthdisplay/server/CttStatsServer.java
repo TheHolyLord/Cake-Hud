@@ -73,12 +73,7 @@ public class CttStatsServer implements ModInitializer {
         WeaponDamageRegistry.load();
         LOGGER.info("[CTT Statistics] weapon registry loaded: {} weapons", WeaponDamageRegistry.weaponCount());
 
-        // v6.6.0 hotfix · 关卡名表也在服务端 load 一次（idempotent）：
-        // StageReportBroadcaster 拼"T1F1 · 紫晶迷宫"标题时不依赖客户端 mod 入口先跑。
-        // 注意：StageNameRegistry 内部 currentLangCode() 会调 MinecraftClient，但仅在
-        // 不带 preferLang 的重载里走那条路径；服务端只调 (kind, id, "zh_cn") 入口，
-        // 故该类型即便在 dedicated server 上加载也只触及 lookup 数据查询。
-        com.ctt.healthdisplay.hud.StageNameRegistry.load();
+        com.ctt.healthdisplay.stats.StageNames.load();
 
         // v6.5.6 · 注册 S2C 关卡位置 payload。集成服务器和专用服务器都走这条路径，
         // 与客户端 CttHealthDisplay.onInitializeClient 里的注册必须双方都执行才能完成
@@ -107,9 +102,17 @@ public class CttStatsServer implements ModInitializer {
         // 客户端 CttHealthDisplay.onInitializeClient 里有对称的 try-catch 注册，集成服务器
         // 单 JVM 下任意一端先注册成功，另一端的重复注册抛 IAE 被吞掉。
         PayloadTypeRegistry.clientboundPlay().register(PlayerStatsPayload.ID, PlayerStatsPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(com.ctt.healthdisplay.network.ViewStatsModePayload.ID,
+                com.ctt.healthdisplay.network.ViewStatsModePayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(com.ctt.healthdisplay.network.EnemyBossBarsPayload.ID,
+                com.ctt.healthdisplay.network.EnemyBossBarsPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(TeamHeartsPayload.ID,  TeamHeartsPayload.CODEC);
 
+        ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, resources, success) -> {
+            if (success) DatapackStatStatuses.load(resources);
+        });
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            DatapackStatStatuses.load(server.getResourceManager());
             currentServer = server;
             LOGGER.info("[CTT Statistics] server reference cached.");
             // v6.3.7 · autostart vanilla used:bow / used:crossbow / used:trident objective，
@@ -126,12 +129,26 @@ public class CttStatsServer implements ModInitializer {
             // 如果存档存在就把 live/frozen/数据全部覆盖回上次的状态；
             // 文件不存在 / 损坏 → 维持 start() 后的"全 0 + frozen"。
             StatsPersistenceManager.load(server);
+            if (!server.isDedicatedServer()) {
+                com.ctt.healthdisplay.stats.LocalStats.setCurrent(new LocalStatsAdapter(server));
+            }
             LOGGER.info("[CTT Statistics] auto-started session at server start (live=true, frozen=true; waiting for first stage entry).");
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            com.ctt.healthdisplay.stats.LocalStats.setCurrent(null);
             // v6.6.1 · M2 · 收尾写盘：避免崩服务器 / 玩家拔电丢最近一段数据。
             try { StatsPersistenceManager.onServerStopping(server); }
             catch (Throwable t) { LOGGER.warn("[CTT Statistics] persistence STOP write failed: {}", t.toString()); }
+            ViewStatsScheduler.reset();
+            EnemyBossBarBroadcaster.reset();
+            MobHealthBroadcaster.reset();
+            PlayerStatsPushBroadcaster.reset();
+            AttackerResolver.reset();
+            PlayerHitLog.reset();
+            PlayerFireLog.reset();
+            PlayerDamageStats.clear();
+            PlayerDamageStats.stop();
+            StageBoundaryDispatcher.resetForWorld();
             currentServer = null;
         });
 
@@ -143,7 +160,7 @@ public class CttStatsServer implements ModInitializer {
             StatsSnapshotBroadcaster.pushTo(handler.getPlayer());
             // v8.4.0 · 首屏立即推一次属性面板 + 当前全队四色心 snapshot，
             // 避免新加入的玩家等 20 / 4 tick 才看到 HUD 数据。
-            PlayerStatsPushBroadcaster.onPlayerJoin(handler.getPlayer());
+            PlayerStatsPushBroadcaster.onPlayerJoin(server, handler.getPlayer());
             TeamHeartsBroadcaster.onPlayerJoin(handler.getPlayer());
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -158,6 +175,8 @@ public class CttStatsServer implements ModInitializer {
             // 后被差量逻辑误判成"和上次一样"而首帧不推送。TeamHeartsBroadcaster 是全局
             // snapshot 不需要 per-player 清理。
             PlayerStatsPushBroadcaster.onPlayerDisconnect(uuid);
+            ViewStatsScheduler.disconnect(uuid);
+            EnemyBossBarBroadcaster.disconnect(uuid);
             // v8.x · 异常过滤器 G7b · per-(player, weapon) P95 训练样本 + per-weapon DPS 桶
             // 玩家离线后立即释放，避免长期累积内存
             com.ctt.healthdisplay.server.filter.PerPlayerWeaponP95Registry.evict(uuid);
@@ -185,9 +204,11 @@ public class CttStatsServer implements ModInitializer {
         // v8.3.0 · M7 · 4 Hz 推送 per-player 怪物血量表。地图无 CTT scoreboard 时内部
         // 直接 early return，非 CTT 环境零开销。详见 MobHealthBroadcaster。
         ServerTickEvents.END_SERVER_TICK.register(MobHealthBroadcaster::tickPushIfDue);
+        ServerTickEvents.END_SERVER_TICK.register(EnemyBossBarBroadcaster::tick);
 
         // v8.4.0 · 服务端属性 push（默认 1 Hz）：替代客户端的 /trigger ViewStats 路径。
         // 非 CTT 地图（无 RedHearts objective）整轮跳过，纯 vanilla 环境零开销。
+        ServerTickEvents.END_SERVER_TICK.register(ViewStatsScheduler::tick);
         ServerTickEvents.END_SERVER_TICK.register(PlayerStatsPushBroadcaster::tickPushIfDue);
 
         // v8.4.0 · 全队四色心摘要广播（默认 5 Hz）：驱动队友 4 色心叠加渲染。

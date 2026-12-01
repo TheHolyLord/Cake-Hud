@@ -128,6 +128,11 @@ public final class MobArmorCollector {
         final int[] values = new int[12];
         final int[] colors = new int[12];
         final long[] seenMs = new long[12];
+        final Segment[] segments = new Segment[ARMOR_SLOTS];
+        List<Segment> visibleArmor = List.of();
+        long nextArmorRefreshMs = Long.MAX_VALUE;
+        Component lastSuffix;
+        int suffixSlots;
         long lastTouchMs;
     }
 
@@ -139,11 +144,29 @@ public final class MobArmorCollector {
     /** 每帧喂一次当前 bossbar 后缀 Component；解析出哪些段就刷新哪些槽位。 */
     public static void collect(UUID id, Component suffix) {
         if (id == null || suffix == null) return;
-        String probe = suffix.getString();
-        if (probe.isEmpty()) return; // 无护甲后缀的怪不建条目，避免全世界实体常驻缓存
-        Entry entry = ENTRIES.computeIfAbsent(id, k -> new Entry());
-        entry.lastTouchMs = System.currentTimeMillis();
-        purgeStaleIfNeeded();
+        long now = System.currentTimeMillis();
+        purgeStaleIfNeeded(now);
+        Entry entry = ENTRIES.get(id);
+        if (entry != null && (entry.lastSuffix == suffix || suffix.equals(entry.lastSuffix))) {
+            entry.lastSuffix = suffix;
+            if (entry.suffixSlots != 0) entry.lastTouchMs = now;
+            for (int slots = entry.suffixSlots; slots != 0; slots &= slots - 1) {
+                refreshSlot(entry, Integer.numberOfTrailingZeros(slots), now);
+            }
+            return;
+        }
+        if (suffix.getString().isEmpty()) {
+            if (entry != null) {
+                entry.lastSuffix = suffix;
+                entry.suffixSlots = 0;
+            }
+            return;
+        }
+        if (entry == null) {
+            entry = new Entry();
+            ENTRIES.put(id, entry);
+        }
+        entry.lastTouchMs = now;
 
         // 逐字符记录颜色：Component 是带样式的 run 序列，段图标取 run 的颜色。
         // 同时剔除变体选择符（VS15/VS16）与零宽字符：datapack 里的 🛡 几乎总是写成
@@ -165,10 +188,9 @@ public final class MobArmorCollector {
         } catch (Exception ignored) {
             return;
         }
-        String raw = buf.toString();
-        if (raw.isEmpty()) return;
-
-        Matcher m = SEGMENT_PATTERN.matcher(raw);
+        entry.lastSuffix = suffix;
+        entry.suffixSlots = 0;
+        Matcher m = SEGMENT_PATTERN.matcher(buf);
         while (m.find()) {
             String icon = m.group(1);
             int value;
@@ -180,10 +202,22 @@ public final class MobArmorCollector {
             int color = charColors.get(m.start(1));
             int slot = slotOf(icon, color);
             if (slot < 0) continue;
+            refreshSlot(entry, slot, now);
+            if (slot < ARMOR_SLOTS && (entry.values[slot] != value || entry.colors[slot] != color)) {
+                entry.segments[slot] = value == 0 ? null : new Segment(ICONS[slot] + value, color);
+                entry.nextArmorRefreshMs = 0;
+            }
             entry.values[slot] = value;
             entry.colors[slot] = color;
-            entry.seenMs[slot] = entry.lastTouchMs;
+            entry.suffixSlots |= 1 << slot;
         }
+    }
+
+    private static void refreshSlot(Entry entry, int slot, long now) {
+        if (slot < ARMOR_SLOTS && entry.segments[slot] != null && now - entry.seenMs[slot] > SLOT_TTL_MS) {
+            entry.nextArmorRefreshMs = 0; // 已过期的段重新出现，当帧就恢复显示。
+        }
+        entry.seenMs[slot] = now;
     }
 
     /** 当前应显示的护甲段（0 除外、TTL 内），按固定槽位顺序，只含 8 种护甲槽。 */
@@ -191,13 +225,20 @@ public final class MobArmorCollector {
         Entry entry = ENTRIES.get(id);
         if (entry == null) return List.of();
         long now = System.currentTimeMillis();
-        List<Segment> out = new ArrayList<>(ARMOR_SLOTS);
-        for (int s = 0; s < ARMOR_SLOTS; s++) {
-            if (entry.values[s] != 0 && now - entry.seenMs[s] <= SLOT_TTL_MS) {
-                out.add(new Segment(ICONS[s] + entry.values[s], entry.colors[s]));
-            }
+        if (now < entry.nextArmorRefreshMs) return entry.visibleArmor;
+
+        List<Segment> visible = new ArrayList<>(ARMOR_SLOTS);
+        long nextRefresh = Long.MAX_VALUE;
+        for (int slot = 0; slot < ARMOR_SLOTS; slot++) {
+            if (entry.segments[slot] == null) continue;
+            long expiration = entry.seenMs[slot] + SLOT_TTL_MS + 1;
+            if (now >= expiration) continue;
+            visible.add(entry.segments[slot]);
+            nextRefresh = Math.min(nextRefresh, expiration);
         }
-        return out;
+        entry.visibleArmor = List.copyOf(visible);
+        entry.nextArmorRefreshMs = nextRefresh;
+        return entry.visibleArmor;
     }
 
     // v8.5.5：心形数量段的固定配色（💛 黄 / 🖤 黑 / 💙 蓝，💜 预留位淡紫）。
@@ -295,8 +336,7 @@ public final class MobArmorCollector {
         return 0xFF000000 | (tc.getValue() & 0x00FFFFFF);
     }
 
-    private static void purgeStaleIfNeeded() {
-        long now = System.currentTimeMillis();
+    private static void purgeStaleIfNeeded(long now) {
         if (now - lastPurgeMs < 5_000L) return;
         lastPurgeMs = now;
         ENTRIES.entrySet().removeIf(e -> now - e.getValue().lastTouchMs > ENTRY_PURGE_MS);

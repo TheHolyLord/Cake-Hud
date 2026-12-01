@@ -274,11 +274,7 @@ public record MobHealthPayload(
     }
 
     private static String readShortString(FriendlyByteBuf buf) {
-        int len = buf.readVarInt();
-        if (len <= 0) return "";
-        byte[] b = new byte[len];
-        buf.readBytes(b);
-        return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        return PayloadLimits.readString(buf, 256);
     }
 
     @Override

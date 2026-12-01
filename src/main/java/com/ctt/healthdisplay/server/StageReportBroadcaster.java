@@ -1,8 +1,11 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.TakenSnapshot;
+import com.ctt.healthdisplay.stats.KillSnapshot;
+import com.ctt.healthdisplay.stats.DamageSnapshot;
+import com.ctt.healthdisplay.stats.StageKey;
 import com.ctt.healthdisplay.config.ServerConfig;
-import com.ctt.healthdisplay.hud.StageLocation;
-import com.ctt.healthdisplay.hud.StageNameRegistry;
+import com.ctt.healthdisplay.stats.StageNames;
 import com.ctt.healthdisplay.server.command.BroadcastSubscribers;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -188,18 +191,18 @@ public final class StageReportBroadcaster {
         Set<UUID> uuids = new LinkedHashSet<>();
         Map<UUID, String> names = new HashMap<>();
 
-        PlayerDamageStats.Snapshot dmg = PlayerDamageStats.snapshotOf(key);
-        for (PlayerDamageStats.PlayerRow r : dmg.players()) {
+        DamageSnapshot dmg = PlayerDamageStats.snapshotOf(key);
+        for (DamageSnapshot.Row r : dmg.players()) {
             uuids.add(r.uuid());
             names.putIfAbsent(r.uuid(), r.name());
         }
-        PlayerKillStats.Snapshot kil = PlayerKillStats.snapshotOf(key);
-        for (PlayerKillStats.PlayerRow r : kil.players()) {
+        KillSnapshot kil = PlayerKillStats.snapshotOf(key);
+        for (KillSnapshot.Row r : kil.players()) {
             uuids.add(r.uuid());
             names.putIfAbsent(r.uuid(), r.name());
         }
-        PlayerTakenStats.Snapshot tak = PlayerTakenStats.snapshotOf(key);
-        for (PlayerTakenStats.PlayerRow r : tak.players()) {
+        TakenSnapshot tak = PlayerTakenStats.snapshotOf(key);
+        for (TakenSnapshot.Row r : tak.players()) {
             uuids.add(r.uuid());
             names.putIfAbsent(r.uuid(), r.name());
         }
@@ -381,13 +384,12 @@ public final class StageReportBroadcaster {
      * （由专用 header 翻译键渲染，无需在此处拼接）。
      */
     private static String lookupStageName(StageKey key, String lang) {
-        StageLocation.Kind kind = stageTypeToKind(key.stageType());
-        int num = parseInt(key.stageNum());
-        if (kind != null && num > 0) {
-            String n = StageNameRegistry.localizedName(kind, num, lang);
-            if (n != null && !n.isEmpty()) return n;
-        }
         String type = baseStageType(key.stageType());
+        int num = parseInt(key.stageNum());
+        if (num > 0) {
+            String name = StageNames.localizedName(type, num, lang);
+            if (name != null && !name.isEmpty()) return name;
+        }
         String pretty = switch (type) {
             case "boss"    -> "Boss";
             case "mboss"   -> "MiniBoss";
@@ -398,21 +400,6 @@ public final class StageReportBroadcaster {
             default        -> type;
         };
         return num > 0 ? pretty + num : pretty;
-    }
-
-    private static StageLocation.Kind stageTypeToKind(String t) {
-        if (t == null) return null;
-        // v8.1.0 · mt_* 前缀剥离：mt_boss → boss → STAGE_BOSS（registry 复用同一翻译表）
-        String base = baseStageType(t);
-        return switch (base) {
-            case "boss"    -> StageLocation.Kind.STAGE_BOSS;
-            case "mboss"   -> StageLocation.Kind.STAGE_MBOSS;
-            case "dungeon" -> StageLocation.Kind.STAGE_DUNGEON;
-            case "shop"    -> StageLocation.Kind.STAGE_SHOP;
-            case "ally"    -> StageLocation.Kind.STAGE_ALLY;
-            case "misc"    -> StageLocation.Kind.STAGE_MISC;
-            default        -> null;
-        };
     }
 
     /** v8.1.0 · 剥离可能的 {@code mt_} 前缀，返回 base stageType；null 兜底返回 "?"。 */

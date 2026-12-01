@@ -24,8 +24,11 @@ com.ctt.healthdisplay
 ├── hud/           渲染器与屏幕：血条、属性、怪物条、队友世界渲染、
 │                  伤害面板、统计表、弓箭预览、盾牌冷却、关卡名注册表，
 │                  以及 CrackedHeartIcon、HeadHealthStyle、HudNumbers
+├── stats/         客户端 / 服务端共用：统计快照（伤害 / 击杀 / 承伤）、LocalStats、
+│                  关卡键 StageKey 与关卡名 StageNames
+├── storage/       持久化：SafeFile 原子写盘、LatestSaveWriter 最新快照落盘
 ├── mixin/         客户端 Mixin（BossBar、计分板、动作栏、标题字幕与 TitleTextMixin、Lore 界面与键盘等）
-├── network/       S2C payload 定义与 codec（含 NpcHealthVisibilityPayload）
+├── network/       S2C payload 定义与 codec、PayloadLimits 校验
 └── server/        服务端统计、伤害归属、击杀 / 承伤记录、广播、命令、
     ├── command/   广播开关命令
     ├── filter/    伤害过滤流水线、武器 P95 注册表、滚动窗口
@@ -35,12 +38,16 @@ com.ctt.healthdisplay
 ## 数据通路
 
 ### 1. 属性面板
-- **服务端推送优先**：`PlayerStatsPayload`（1 Hz）由服务端拼好属性行，客户端直接应用到 `StatsData`，连接期间不再发 `trigger ViewStats`。
+- **服务端推送数值**：`PlayerStatsPayload`（默认每 20 tick ≈ 1 Hz）由服务端拼好属性行，客户端直接应用到 `StatsData`。
+- **服务端轮流补名称**：`ViewStatsScheduler` 按在线玩家轮流执行 `/trigger ViewStats`（两人队伍约隔半秒、单人约 20 秒一轮），从回复里补全属性名称；结果不刷屏，并通过 `ViewStatsModePayload` 告知客户端当前是否允许自动查询。
 - **本地兜底**：无服务端推送时，客户端按血量下降 / 一次性大回血（≥25）或定时间隔自动 `trigger ViewStats`，从聊天与动作栏解析属性。
+- **状态译名**：`StatStatus` 内置 28 个简体中文状态；`DatapackStatStatuses` 读取数据包 `data/ctt-health-display/stats/statuses.json`，`/reload` 后生效。
 
 ### 2. 怪物头顶血条
-- **服务端权威**：`MobHealthPayload` 每 5 tick 推送视野内最多 32 条活怪血量，客户端 `ClientMobHealthCache` 维护 5 秒 fresh 窗口。
+- **服务端权威**：`MobHealthPayload`（v8，含魂/黑/蓝心上限、7 项护甲值与 NPC 屏蔽名单）按游戏刻分摊推送，客户端 `ClientMobHealthCache` 维护 fresh 窗口。
+- **Boss 识别**：`EnemyBossBarsPayload` 下发实体是否为 Boss，供 `showBossBarsWhenHidden` / `showNormalMobBarsWhenHidden` 筛选。
 - **本地兜底**：fresh 失效时解析原版 bossbar，按 `Targetting` → `Boss` → `E` 标签与距离认领实体；实体消失超过 5 秒才清理记录，避免区块抖动丢数据。
+- **可见性缓存**：`HeadBarVisibilityCache` 先做屏幕范围与遮挡判断，结果短时间复用，减少每帧开销。
 
 ### 3. 队友分层心
 - `TeamHeartsPayload`（5 Hz）推送全队 Red / Cracked / Soul / Black / Blue 分层心、最大生命与存活数；服务端缺失时回退地图计分板数据。
@@ -83,9 +90,10 @@ L9 未归属
 
 | 文件 | 写入方 | 内容 |
 | --- | --- | --- |
-| `config/ctt-health-display.json` | 客户端 | HUD 开关、面板位置、怪物档位、调试开关 |
-| `config/ctt-health-display-server.json` | 服务端 | 广播开关、承伤阈值、血量跳变 / 可疑受害者过滤 |
+| `config/ctt-health-display.json` | 客户端 | HUD 开关、面板位置、头顶样式、数字简写、调试开关 |
+| `config/ctt-health-display-server.json` | 服务端 | 同步推送间隔、广播阈值与权限、伤害 / 血量过滤、存档行为 |
 | `ctt-health-display-cdp.json` | 客户端 | 客户端伤害探针快照；退出前 freeze 落盘，启动时恢复 |
+| 统计存档 | 客户端 / 服务端 | `LocalStats` 序列化后经 `SafeFile` 原子写（临时文件 + 替换），`LatestSaveWriter` 维护最新快照；切关保存延后约 1 秒并合并相邻请求 |
 
 ## 渲染层级
 

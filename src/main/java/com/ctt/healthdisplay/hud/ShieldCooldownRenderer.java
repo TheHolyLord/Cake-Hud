@@ -41,6 +41,7 @@ public final class ShieldCooldownRenderer {
         var shield = ItemCategoryProbe.heldShield(mc);
         if (shield == null || shield.isEmpty()) return;
         float progress = ItemCategoryProbe.shieldProgress(shield);
+        if (config.hideShieldWhenReady && progress >= 1f) return;
         if (progress >= 0.999f && subtitlesVisible && config.shieldY < 0) return;
         Bounds bounds = bounds(context.guiWidth(), context.guiHeight(), config.shieldX, config.shieldY,
                 config.shieldHorizontal, config.shieldSize);

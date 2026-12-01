@@ -1,5 +1,6 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.StageKey;
 import com.ctt.healthdisplay.network.StagePayload;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
@@ -514,6 +515,14 @@ public final class StageBoundaryDispatcher {
     /** 当前 sessionId 的整数形式（持久化层归档用）；未建立 session 时返回 0。 */
     public static int currentGameIdInt() {
         return currentGameId;
+    }
+
+    static void resetForWorld() {
+        PLAYER_STATES.clear();
+        LAST_SEEN_STAGE.clear();
+        clearStageTimeTables();
+        restoreGameId(0);
+        lastGameIdChangeTick = Long.MIN_VALUE;
     }
 
     /** 服务端启动后从 NBT 还原 sessionId，避免假性 session 切换误报。 */

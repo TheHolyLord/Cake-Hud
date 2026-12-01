@@ -22,9 +22,7 @@ import java.util.UUID;
  * v8.x · 服务端聊天广播 3 档的 per-player 订阅命令。
  *
  * <h2>语义</h2>
- * <p>命令 <b>仅修改执行者自己的订阅状态</b>，开/关广播只影响当前玩家。
- * 不再改写 {@link ServerConfig} 全局字段（那些字段保留作为运维兜底，
- * 通过编辑 JSON 启用时会给所有玩家广播）。
+ * <p>订阅开关只影响执行者。两个阈值命令需要管理员权限，修改 {@link ServerConfig} 并写盘。
  *
  * <p>Per-player 订阅状态存于 {@link BroadcastSubscribers}（in-memory，断线 / 重启即清空）。
  *
@@ -77,12 +75,12 @@ public final class BroadcastToggleCommand {
                 .then(Commands.literal("off").executes(ctx -> setAll(ctx, false))));
 
         broadcast.then(Commands.literal("taken_threshold")
-                .requires(src -> true)
+                .requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
                 .then(Commands.argument("value", IntegerArgumentType.integer(0))
                         .executes(BroadcastToggleCommand::runSetTakenThreshold)));
 
         broadcast.then(Commands.literal("damage_threshold")
-                .requires(src -> true)
+                .requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
                 .then(Commands.argument("value", IntegerArgumentType.integer(0))
                         .executes(BroadcastToggleCommand::runSetDamageThreshold)));
 
@@ -130,8 +128,13 @@ public final class BroadcastToggleCommand {
 
     private static int runSetTakenThreshold(CommandContext<CommandSourceStack> ctx) {
         int v = IntegerArgumentType.getInteger(ctx, "value");
+        int previous = ServerConfig.INSTANCE.broadcastTakenThreshold;
         ServerConfig.INSTANCE.broadcastTakenThreshold = v;
-        saveServerConfig();
+        if (!ServerConfig.INSTANCE.save()) {
+            ServerConfig.INSTANCE.broadcastTakenThreshold = previous;
+            ctx.getSource().sendFailure(Component.literal("[CTT] 无法保存全服配置，请查看服务器日志。"));
+            return 0;
+        }
         Component msg = Component.literal("[CTT] 承伤广播阈值（全局）-> " + v
                 + (v == 0 ? "（全部显示）" : "（仅显示 ≥ " + v + "）")).withStyle(ChatFormatting.GRAY);
         ctx.getSource().sendSuccess(() -> msg, false);
@@ -140,17 +143,17 @@ public final class BroadcastToggleCommand {
 
     private static int runSetDamageThreshold(CommandContext<CommandSourceStack> ctx) {
         int v = IntegerArgumentType.getInteger(ctx, "value");
+        int previous = ServerConfig.INSTANCE.broadcastDamageThreshold;
         ServerConfig.INSTANCE.broadcastDamageThreshold = v;
-        saveServerConfig();
+        if (!ServerConfig.INSTANCE.save()) {
+            ServerConfig.INSTANCE.broadcastDamageThreshold = previous;
+            ctx.getSource().sendFailure(Component.literal("[CTT] 无法保存全服配置，请查看服务器日志。"));
+            return 0;
+        }
         Component msg = Component.literal("[CTT] 伤害广播阈值（全局）-> " + v
                 + (v == 0 ? "（全部显示）" : "（仅显示 ≥ " + v + "）")).withStyle(ChatFormatting.GRAY);
         ctx.getSource().sendSuccess(() -> msg, false);
         return v;
-    }
-
-    private static void saveServerConfig() {
-        try { ServerConfig.INSTANCE.save(); }
-        catch (Throwable t) { LOGGER.warn("[CTT cmd] save server config failed: {}", t.toString()); }
     }
 
     private static int runStatus(CommandContext<CommandSourceStack> ctx) {

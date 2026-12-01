@@ -57,6 +57,8 @@ public final class ViewStatsBuilder {
     private static final TextColor GRAVITY_UP   = TextColor.fromRgb(0xe854ff);
     private static final TextColor GRAVITY_DOWN = TextColor.fromRgb(0x9500ff);
     private static final TextColor CELESTIAL    = TextColor.fromRgb(0x892EFF);
+    private static final String SNOWBALL_STAT_LABEL =
+            "Gamemodes_Cake_Team_Tower_Function_Gamemodes_Snowball_Civilization_Sc__";
 
     // 键来自地图每次 ViewStats 刷新所用的文本，与玩家资源包共用。
     private record Multiplier(String objective, int key, String label, ChatFormatting color,
@@ -99,6 +101,9 @@ public final class ViewStatsBuilder {
                     PlayerStatsPayload.CURRENT_VERSION, 0, 0, 0, 0, 0, 0, List.of());
         }
 
+        if (ViewStatsScheduler.isSnowballMode(sb)) {
+            return buildSnowballStats(sb, player);
+        }
         List<Component> lines = new ArrayList<>(48);
 
         // 1. 四色心：先读数值（payload 头字段 + 后面的心条 lines 都要）
@@ -208,9 +213,10 @@ public final class ViewStatsBuilder {
         //     30 次查询的成本相对差量缓存可忽略。
         java.util.Set<String> tags = player.entityTags();
         if (!tags.isEmpty()) {
-            for (ViewStatsRegistry.StatusEffectEntry st : ViewStatsRegistry.STATUS_EFFECTS) {
-                if (tags.contains(st.tag())) {
-                    lines.add(buildStatusEffectLine(st.translateKey(), st.color()));
+            String language = player.clientInformation().language();
+            for (var status : DatapackStatStatuses.definitions()) {
+                if (tags.contains(status.tag())) {
+                    lines.add(status.label(language).withStyle(Style.EMPTY.withColor(status.color())));
                 }
             }
         }
@@ -224,6 +230,22 @@ public final class ViewStatsBuilder {
                 red, soul, black, blue,
                 crackedScore, 0,
                 lines);
+    }
+
+    private static PlayerStatsPayload buildSnowballStats(Scoreboard scoreboard, ServerPlayer player) {
+        List<Component> lines = new ArrayList<>(3);
+        appendSnowballStat(lines, scoreboard, player, "M08_FireRate", "🗡", ChatFormatting.BLUE, 1);
+        appendSnowballStat(lines, scoreboard, player, "M08_SnowballSpeed", "🏹", ChatFormatting.RED, 2);
+        appendSnowballStat(lines, scoreboard, player, "M08_SnowballsPerSecond", "✏", ChatFormatting.GREEN, 3);
+        return new PlayerStatsPayload(PlayerStatsPayload.CURRENT_VERSION, 0, 0, 0, 0, 0, 0, lines);
+    }
+
+    private static void appendSnowballStat(List<Component> lines, Scoreboard scoreboard, ServerPlayer player,
+                                           String objective, String icon, ChatFormatting color, int label) {
+        int score = ScoreboardReader.readOrZero(scoreboard, objective, player);
+        if (score == 0) return;
+        lines.add(withIconLabel(buildIconLine(score, icon, score < 0 ? GRAY : TextColor.fromLegacyFormat(color), false),
+                SNOWBALL_STAT_LABEL + label));
     }
 
     /** datapack 双分支处理：score ≤ -1 显示 negative，score ≥ 1 显示 positive，0 不显示。 */

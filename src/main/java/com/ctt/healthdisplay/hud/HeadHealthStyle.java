@@ -1,11 +1,17 @@
 package com.ctt.healthdisplay.hud;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.gizmos.TextGizmo;
 
 public final class HeadHealthStyle {
+    static final double TEXT_WORLD_PER_PX = TextGizmo.Style.DEFAULT_SCALE / 16.0;
     private static final int TRACK = 0x382D39;
 
     private HeadHealthStyle() {}
+
+    static double screenTextScale(double pixelsPerBlock) {
+        return Math.clamp(TEXT_WORLD_PER_PX * pixelsPerBlock, 0.5, 6.0);
+    }
 
     public static int alpha(int color, int percent) {
         return (color & 0xFFFFFF) | (Math.round((color >>> 24) * percent / 100f) << 24);

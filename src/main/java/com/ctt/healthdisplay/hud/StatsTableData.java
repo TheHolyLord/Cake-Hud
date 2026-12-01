@@ -1,10 +1,10 @@
 package com.ctt.healthdisplay.hud;
 
+import com.ctt.healthdisplay.stats.TakenSnapshot;
+import com.ctt.healthdisplay.stats.KillSnapshot;
+import com.ctt.healthdisplay.stats.DamageSnapshot;
 import com.ctt.healthdisplay.client.ClientStatsCache;
-import com.ctt.healthdisplay.server.PlayerDamageStats;
-import com.ctt.healthdisplay.server.PlayerKillStats;
-import com.ctt.healthdisplay.server.PlayerTakenStats;
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -95,15 +95,15 @@ public final class StatsTableData {
      */
     public static Total buildTotal(SortBy sortBy, boolean ascending) {
         // v6.6.5 M6 · 改走 ClientStatsCache（集成服务器直读 / dedicated 走 payload 缓存）
-        PlayerDamageStats.Snapshot dmgSnap = ClientStatsCache.damageSnapshot();
-        PlayerKillStats.Snapshot   kSnap   = ClientStatsCache.killSnapshot();
-        PlayerTakenStats.Snapshot  tSnap   = ClientStatsCache.takenSnapshot();
+        DamageSnapshot dmgSnap = ClientStatsCache.damageSnapshot();
+        KillSnapshot   kSnap   = ClientStatsCache.killSnapshot();
+        TakenSnapshot  tSnap   = ClientStatsCache.takenSnapshot();
 
         Map<UUID, String> names = new HashMap<>();
         Set<UUID> seen = new LinkedHashSet<>();
-        for (PlayerDamageStats.PlayerRow r : dmgSnap.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
-        for (PlayerKillStats.PlayerRow   r : kSnap.players())   { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
-        for (PlayerTakenStats.PlayerRow  r : tSnap.players())   { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
+        for (DamageSnapshot.Row r : dmgSnap.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
+        for (KillSnapshot.Row   r : kSnap.players())   { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
+        for (TakenSnapshot.Row  r : tSnap.players())   { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
 
         List<PlayerRow> rows = new ArrayList<>(seen.size());
         long sessionDur = dmgSnap.durationMs();
@@ -259,15 +259,15 @@ public final class StatsTableData {
         List<StageBlock> blocks = new ArrayList<>(orderedKeys.size());
         for (StageKey key : orderedKeys) {
             // 收集该关所有玩家 UUID
-            PlayerDamageStats.Snapshot dmg = ClientStatsCache.damageSnapshotOf(key);
-            PlayerKillStats.Snapshot   kil = ClientStatsCache.killSnapshotOf(key);
-            PlayerTakenStats.Snapshot  tak = ClientStatsCache.takenSnapshotOf(key);
+            DamageSnapshot dmg = ClientStatsCache.damageSnapshotOf(key);
+            KillSnapshot   kil = ClientStatsCache.killSnapshotOf(key);
+            TakenSnapshot  tak = ClientStatsCache.takenSnapshotOf(key);
 
             Set<UUID> seen = new LinkedHashSet<>();
             Map<UUID, String> names = new HashMap<>();
-            for (PlayerDamageStats.PlayerRow r : dmg.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
-            for (PlayerKillStats.PlayerRow   r : kil.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
-            for (PlayerTakenStats.PlayerRow  r : tak.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
+            for (DamageSnapshot.Row r : dmg.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
+            for (KillSnapshot.Row   r : kil.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
+            for (TakenSnapshot.Row  r : tak.players()) { seen.add(r.uuid()); names.putIfAbsent(r.uuid(), r.name()); }
 
             List<PlayerRow> rows = new ArrayList<>(seen.size());
             long stageDur = ClientStatsCache.stageDurationMs(key);

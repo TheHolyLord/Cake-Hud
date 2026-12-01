@@ -18,30 +18,45 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.HalfTransparentBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import org.joml.Matrix4f;
 import org.joml.Vector3fc;
+import org.joml.Vector4f;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.UUID;
 
 /** 在每帧的世界渲染通道绘制队友血条，让它与玩家模型一起移动。 */
 public final class TeammateWorldRenderer {
     private static final double S = 0.025;
-    private static final double TEXT_WORLD_PER_PX = TextGizmo.Style.DEFAULT_SCALE / 16.0;
     // 最低一行也要留在原版名字上方。
     private static final double NAME_CLEARANCE = 1.05;
     private static final int BAR_TOP = 10;
     private static final int HEALTH_TEXT_Y = BAR_TOP - 11;
-    private static final int HEART_COUNTS_Y = HEALTH_TEXT_Y - 11;
-    private static final int[] TEXT_COLORS = {0xFFFF4444, 0xFFFFDD44, 0xFF7722AA, 0xFF5599FF};
+    private static final int[] TEXT_COLORS = {0xFFFF4444, 0xFFFFDD44, 0xFF7722AA, 0xFF5599FF,
+            HeadHealthStyle.COLOR_CRACKED_HEART};
     private static final int HEARTS_PER_ROW = 4;
-    private static final double HEART_SCALE = 0.85;
-    private static final double HEART_GAP = 2;
+    private static final int CRACKED_INDEX = 4;
+    private static final int HEART_GAP = 2;
+    private static final int HEART_ROW_WIDTH = (int) Math.round(
+            ModConfig.DEFAULT_TEAMMATE_BAR_LENGTH * S / HeadHealthStyle.TEXT_WORLD_PER_PX);
     private static final String HEART = "❤";
+    private static final HeadBarVisibilityCache GLASS_VISIBILITY = new HeadBarVisibilityCache();
+    private static final Matrix4f VIEW_PROJECTION = new Matrix4f();
+    private static final double[] PROJECTED = new double[2];
+    private static final Vector4f PROJECTION_POINT = new Vector4f();
+    private static final int[] HEART_COUNTS = new int[5];
+    private static final String[] HEART_LABELS = new String[5];
+    private static final int[] HEART_TEXT_WIDTHS = new int[5];
+    private static final int[] HEART_ROW = new int[HEARTS_PER_ROW];
+
+    public static void reset() {
+        GLASS_VISIBILITY.reset();
+    }
 
     private TeammateWorldRenderer() {}
 
@@ -51,6 +66,8 @@ public final class TeammateWorldRenderer {
         ModConfig cfg = ModConfig.INSTANCE;
         if (!cfg.showTeammateHeadHP || mc.gui.hud.isHidden()
                 || HudRenderGate.shouldSuppressModHud(CttHealthDisplay.statsData)) return;
+        boolean hasHeartRows = cfg.showPlayerHeadHeartCounts || cfg.showPlayerHeadCrackedCount;
+        if (!cfg.showPlayerHeadBar && !cfg.showPlayerHeadNumbers && !hasHeartRows) return;
 
         var teammates = HealthData.getTeammateMap();
         if (teammates.isEmpty()) return;
@@ -63,23 +80,51 @@ public final class TeammateWorldRenderer {
         float partialTick = camera.getCameraEntityPartialTicks(mc.getDeltaTracker());
         double maxDistanceSq = (double) cfg.playerHeadDistance * cfg.playerHeadDistance;
 
+        var frustum = ctx.levelState().cameraRenderState.cullFrustum;
+        var window = mc.getWindow();
+        double guiW = window.getGuiScaledWidth();
+        double guiH = window.getGuiScaledHeight();
+        double radius = Math.max(cfg.teammateBarHalfWidth * S, 1.0);
+        boolean projectionReady = false;
         try (Gizmos.TemporaryCollection ignored = ctx.levelRenderer().collectPerFrameRenderThreadGizmos()) {
-            for (var entity : mc.level.entitiesForRendering()) {
-                if (!(entity instanceof Player player) || player == mc.player || player.isSpectator()
-                        || player.isInvisible() || !player.shouldRender(cameraPos.x, cameraPos.y, cameraPos.z)
-                        || cameraPos.distanceToSqr(player.position()) > maxDistanceSq) continue;
-                var data = teammates.get(player.getName().getString());
-                if (data == null) continue;
+            for (Player player : mc.level.players()) {
+                if (player == mc.player || player.isSpectator() || player.isInvisible()) continue;
+                var data = teammates.get(player.getGameProfile().name());
+                if (data == null || cameraPos.distanceToSqr(player.position()) > maxDistanceSq
+                        || !player.shouldRender(cameraPos.x, cameraPos.y, cameraPos.z)) continue;
                 Vec3 center = player.getPosition(partialTick).add(0, player.getBbHeight() + NAME_CLEARANCE, 0);
-                drawTeammate(mc.font, mc.level, cameraPos, center, right, upVector, data, cfg);
+                if (frustum != null && !frustum.isVisible(new AABB(
+                        center.x - radius, center.y - radius, center.z - radius,
+                        center.x + radius, center.y + radius + (hasHeartRows ? 1.0 : 0.0), center.z + radius))) continue;
+
+                double heartPixel = 0;
+                if ((cfg.showPlayerHeadHeartCounts && data.maxHP > 0)
+                        || (cfg.showPlayerHeadCrackedCount && data.crackedHearts > 0)) {
+                    if (!projectionReady) {
+                        MobBarScreenRenderer.bobbedViewProjection(mc, VIEW_PROJECTION);
+                        projectionReady = true;
+                    }
+                    heartPixel = heartPixel(cameraPos, center, right, upVector, guiW, guiH, cfg.showPlayerHeadNumbers);
+                }
+                drawTeammate(mc.font, mc.level, player.getUUID(), cameraPos, center, right, upVector, data, cfg, heartPixel);
             }
         }
     }
 
-    private static void drawTeammate(Font font, ClientLevel level, Vec3 cameraPos, Vec3 center, Vec3 right, Vec3 up,
-                                     HealthData.TeammateData data, ModConfig cfg) {
+    private static double heartPixel(Vec3 cameraPos, Vec3 center, Vec3 right, Vec3 up,
+                                     double guiW, double guiH, boolean showNumbers) {
+        Vec3 anchor = offset(center, right, up, 0, showNumbers ? HEALTH_TEXT_Y - 11 : HEALTH_TEXT_Y);
+        if (MobBarScreenRenderer.project(VIEW_PROJECTION, cameraPos, anchor, guiW, guiH, PROJECTED, PROJECTION_POINT)) {
+            double ppu = MobBarScreenRenderer.pixelsPerBlock(
+                    VIEW_PROJECTION, cameraPos, anchor, right, guiW, guiH, PROJECTED[0], PROJECTED, PROJECTION_POINT);
+            if (ppu > 0) return HeadHealthStyle.screenTextScale(ppu) / ppu / S;
+        }
+        return HeadHealthStyle.TEXT_WORLD_PER_PX / S;
+    }
+
+    private static void drawTeammate(Font font, ClientLevel level, UUID playerId, Vec3 cameraPos, Vec3 center,
+                                     Vec3 right, Vec3 up, HealthData.TeammateData data, ModConfig cfg, double heartPixel) {
         int max = data.maxHP;
-        int red = data.redHeartsServer >= 0 ? data.redHeartsServer : Math.clamp(data.hp, 0, Math.max(0, max));
         int soul = data.redHeartsServer >= 0 ? Math.max(0, data.soulHearts) : max > 0 ? Math.max(0, data.hp - max) : 0;
         int black = Math.max(0, data.blackHearts);
         int blue = Math.max(0, data.blueHearts);
@@ -91,9 +136,13 @@ public final class TeammateWorldRenderer {
             int width = halfWidth * 2;
             // 置顶阶段在玻璃之后绘制，但会跳过世界的深度遮挡。靠近实墙边缘时保留原来的遮挡绘制。
             double barMiddleY = BAR_TOP + 2.5;
-            boolean drawAfterGlass = hasClearView(level, cameraPos, offset(center, right, up, 0, barMiddleY))
-                    && hasClearView(level, cameraPos, offset(center, right, up, -halfWidth, barMiddleY))
-                    && hasClearView(level, cameraPos, offset(center, right, up, halfWidth, barMiddleY));
+            Vec3 middle = offset(center, right, up, 0, barMiddleY);
+            double halfSpan = halfWidth * S;
+            boolean drawAfterGlass = GLASS_VISIBILITY.check(level, playerId, cameraPos, middle,
+                    right.x * halfSpan, right.y * halfSpan, right.z * halfSpan, true,
+                    () -> hasClearView(level, cameraPos, middle)
+                            && hasClearView(level, cameraPos, offset(center, right, up, -halfWidth, barMiddleY))
+                            && hasClearView(level, cameraPos, offset(center, right, up, halfWidth, barMiddleY)));
             HeadHealthStyle.playerSpans(width, max, total, data.crackedHearts, soul, black, blue,
                     (start, end, color) -> HeadHealthStyle.rows(-halfWidth, BAR_TOP, width, (left, y, rightEdge, track) -> {
                         int x0 = Math.max(left, start - halfWidth);
@@ -114,49 +163,57 @@ public final class TeammateWorldRenderer {
             Gizmos.billboardText(hpText, offset(center, right, up, 0, HEALTH_TEXT_Y),
                     TextGizmo.Style.forColorAndCentered(HeadHealthStyle.alpha(0xFFFFFFFF, cfg.playerTextOpacity)));
         }
-        drawHeartCounts(font, center, right, up, new int[]{red, soul, black, blue}, max > 0, data.crackedHearts, cfg);
+        if (heartPixel > 0) {
+            HEART_COUNTS[0] = data.redHeartsServer >= 0 ? data.redHeartsServer : Math.clamp(total, 0, Math.max(0, max));
+            HEART_COUNTS[1] = soul;
+            HEART_COUNTS[2] = black;
+            HEART_COUNTS[3] = blue;
+            HEART_COUNTS[CRACKED_INDEX] = data.crackedHearts;
+            drawHeartCounts(font, center, right, up, max > 0, cfg, heartPixel);
+        }
     }
 
-    private static void drawHeartCounts(Font font, Vec3 center, Vec3 right, Vec3 up, int[] counts,
-                                        boolean hasMax, int cracked, ModConfig cfg) {
-        var labels = new ArrayList<HeartLabel>(5);
-        if (hasMax && cfg.showPlayerHeadHeartCounts) {
-            for (int i = 0; i < counts.length; i++) {
-                if (i != 0 && counts[i] <= 0) continue;
-                labels.add(new HeartLabel(HudNumbers.amount(counts[i]) + HEART,
-                        TEXT_COLORS[i], false));
+    private static void drawHeartCounts(Font font, Vec3 center, Vec3 right, Vec3 up, boolean hasMax,
+                                        ModConfig cfg, double pixel) {
+        // 第一行贴近血量，放不下的整组图标和数字向上换行。
+        double rowStep = (font.lineHeight + 1) * pixel;
+        double rowY = cfg.showPlayerHeadNumbers ? HEALTH_TEXT_Y - Math.max(11, rowStep)
+                : BAR_TOP - Math.max(BAR_TOP - HEALTH_TEXT_Y, rowStep);
+        float scale = (float) (16 * S * pixel);
+        int count = 0;
+        int rowWidth = 0;
+        for (int i = 0; i < HEART_COUNTS.length; i++) {
+            boolean cracked = i == CRACKED_INDEX;
+            if (cracked ? !cfg.showPlayerHeadCrackedCount : !hasMax || !cfg.showPlayerHeadHeartCounts) continue;
+            if (i != 0 && HEART_COUNTS[i] <= 0) continue;
+            String text = HudNumbers.amount(HEART_COUNTS[i]);
+            if (!cracked) text += HEART;
+            HEART_LABELS[i] = text;
+            HEART_TEXT_WIDTHS[i] = font.width(text);
+            int width = heartLabelWidth(i);
+            if (count == HEARTS_PER_ROW || (count > 0 && rowWidth + HEART_GAP + width > HEART_ROW_WIDTH)) {
+                drawHeartRow(font, center, right, up, count, rowWidth, rowY, pixel, scale, cfg.playerTextOpacity);
+                rowY -= Math.max(10, rowStep);
+                count = 0;
+                rowWidth = 0;
             }
+            if (count > 0) rowWidth += HEART_GAP;
+            HEART_ROW[count++] = i;
+            rowWidth += width;
         }
-        if (cfg.showPlayerHeadCrackedCount && cracked > 0) {
-            labels.add(new HeartLabel(HudNumbers.amount(cracked),
-                    HeadHealthStyle.COLOR_CRACKED_HEART, true));
-        }
-        if (labels.isEmpty()) return;
-
-        // 和敌人护甲一样，第一行贴近血量，其余行向上展开。
-        double rowY = cfg.showPlayerHeadNumbers ? HEART_COUNTS_Y : HEALTH_TEXT_Y;
-        for (int from = 0; from < labels.size(); from += HEARTS_PER_ROW) {
-            List<HeartLabel> row = labels.subList(from, Math.min(from + HEARTS_PER_ROW, labels.size()));
-            drawHeartRow(font, center, right, up, row, rowY, cfg);
-            rowY -= 10;
-        }
+        if (count > 0) drawHeartRow(font, center, right, up, count, rowWidth, rowY, pixel, scale, cfg.playerTextOpacity);
     }
 
-    private static void drawHeartRow(Font font, Vec3 center, Vec3 right, Vec3 up, List<HeartLabel> row,
-                                     double y, ModConfig cfg) {
-        double rowWidth = row.stream().mapToInt(label -> label.width(font)).sum() + HEART_GAP * (row.size() - 1);
-        // 心形行始终使用默认血条长度的排版空间，调整血条长度只改变血条本身。
-        double maxWidth = ModConfig.DEFAULT_TEAMMATE_BAR_LENGTH * S / TEXT_WORLD_PER_PX;
-        double scale = Math.min(HEART_SCALE, maxWidth / rowWidth);
-        double pixel = scale * TEXT_WORLD_PER_PX / S;
-        double x = -rowWidth / 2;
-        for (HeartLabel label : row) {
-            int textWidth = font.width(label.text());
-            int color = HeadHealthStyle.alpha(label.color(), cfg.playerTextOpacity);
-            Gizmos.billboardText(label.text(), offset(center, right, up, (x + textWidth / 2.0) * pixel, y),
-                    TextGizmo.Style.forColorAndCentered(color)
-                            .withScale((float) (TextGizmo.Style.DEFAULT_SCALE * scale)));
-            if (label.cracked()) {
+    private static void drawHeartRow(Font font, Vec3 center, Vec3 right, Vec3 up, int count, int rowWidth,
+                                     double y, double pixel, float scale, int opacity) {
+        double x = -rowWidth / 2.0;
+        for (int i = 0; i < count; i++) {
+            int label = HEART_ROW[i];
+            int textWidth = HEART_TEXT_WIDTHS[label];
+            int color = HeadHealthStyle.alpha(TEXT_COLORS[label], opacity);
+            Gizmos.billboardText(HEART_LABELS[label], offset(center, right, up, (x + textWidth / 2.0) * pixel, y),
+                    TextGizmo.Style.forColorAndCentered(color).withScale(scale));
+            if (label == CRACKED_INDEX) {
                 double iconX = (x + textWidth + 1) * pixel;
                 // 头顶文字的 y 是行顶，不是行中心。图案在同一行内垂直居中。
                 double iconY = y + (font.lineHeight - CrackedHeartIcon.HEIGHT) * pixel / 2.0;
@@ -167,14 +224,12 @@ public final class TeammateWorldRenderer {
                                 offset(center, right, up, iconX + left * pixel, iconY + (top + 1) * pixel),
                                 GizmoStyle.fill(pixelColor)));
             }
-            x += label.width(font) + HEART_GAP;
+            x += heartLabelWidth(label) + HEART_GAP;
         }
     }
 
-    private record HeartLabel(String text, int color, boolean cracked) {
-        int width(Font font) {
-            return font.width(text) + (cracked ? 1 + CrackedHeartIcon.WIDTH : 0);
-        }
+    private static int heartLabelWidth(int index) {
+        return HEART_TEXT_WIDTHS[index] + (index == CRACKED_INDEX ? 1 + CrackedHeartIcon.WIDTH : 0);
     }
 
     private static boolean hasClearView(ClientLevel level, Vec3 cameraPos, Vec3 target) {

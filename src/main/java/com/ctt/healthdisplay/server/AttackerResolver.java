@@ -109,6 +109,11 @@ public final class AttackerResolver {
     private static final Map<CacheKey, List<Candidate>> MARKER_CACHE = new ConcurrentHashMap<>();
     private static volatile long cacheTick = -1L;
 
+    static void reset() {
+        MARKER_CACHE.clear();
+        cacheTick = -1L;
+    }
+
     private static void invalidateCacheIfStale(long tick) {
         if (tick != cacheTick) {
             MARKER_CACHE.clear();

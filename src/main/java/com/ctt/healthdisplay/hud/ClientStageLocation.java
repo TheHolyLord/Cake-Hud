@@ -1,7 +1,7 @@
 package com.ctt.healthdisplay.hud;
 
 import com.ctt.healthdisplay.network.StagePayload;
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 
 /**
  * v6.5.6 / v7.0.10 · 客户端关卡位置缓存（单条全局，仅"我"自己的位置）。

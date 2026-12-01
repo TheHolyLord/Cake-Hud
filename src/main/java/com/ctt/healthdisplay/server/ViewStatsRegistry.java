@@ -1,5 +1,6 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.health.StatStatus;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.ChatFormatting;
 
@@ -189,7 +190,7 @@ public final class ViewStatsRegistry {
      * <p>datapack 同时给每行带了 {@code hoverEvent.contents}（详细描述），但
      * HUD {@code StatsRenderer} 不画 hover（不是 chat），故服务端不传 hover 节省带宽 & 解析成本。
      */
-    public record StatusEffectEntry(String tag, String translateKey, TextColor color) {}
+    public record StatusEffectEntry(StatStatus status, TextColor color) {}
 
     // ---- 状态效果颜色快捷别名 ----
     private static final TextColor STATUS_FIRED_UP_HEX     = TextColor.fromRgb(0xFBFF91);
@@ -218,35 +219,35 @@ public final class ViewStatsRegistry {
      */
     public static final List<StatusEffectEntry> STATUS_EFFECTS = List.of(
             // ---- Positive ----
-            new StatusEffectEntry("AC06_User",                  "Fired Up",                      STATUS_FIRED_UP_HEX),
-            new StatusEffectEntry("FoodConnoisseur",            "Food Connoisseur",              STATUS_FOOD_HEX),
-            new StatusEffectEntry("MysteriousVampireChallenge", "Mysterous Vampire Challenge",   STATUS_FIRED_UP_HEX),
-            new StatusEffectEntry("GingerbreadProtectorComplete", "Ginger Bread Protector",      AQUA),
+            new StatusEffectEntry(StatStatus.FIRED_UP, STATUS_FIRED_UP_HEX),
+            new StatusEffectEntry(StatStatus.FOOD, STATUS_FOOD_HEX),
+            new StatusEffectEntry(StatStatus.VAMPIRE, STATUS_FIRED_UP_HEX),
+            new StatusEffectEntry(StatStatus.GINGERBREAD, AQUA),
             // ---- Neutral ----
-            new StatusEffectEntry("TrackingCursedMimics",       "Tracking Cursed Mimics",        STATUS_TRACK_MIMIC_HEX),
-            new StatusEffectEntry("LightArmorJudged",           "Light Armor Judged",            STATUS_LIGHT_JUDGE_HEX),
+            new StatusEffectEntry(StatStatus.TRACKING, STATUS_TRACK_MIMIC_HEX),
+            new StatusEffectEntry(StatStatus.JUDGED, STATUS_LIGHT_JUDGE_HEX),
             // ---- Negative ----
-            new StatusEffectEntry("CantGainAdvancements",       "Advancement Progression Disabled", RED),
-            new StatusEffectEntry("BrokenLeg",                  "Broken Leg",                    RED),
-            new StatusEffectEntry("BrokenRibcage",              "Broken Ribcage",                DARK_RED),
-            new StatusEffectEntry("BrokenSkull",                "Broken Skull",                  STATUS_BROKEN_SKULL_HEX),
-            new StatusEffectEntry("BrokenArm",                  "Broken Arm",                    STATUS_BROKEN_ARM_HEX),
-            new StatusEffectEntry("BrokenFemur",                "Broken Femur",                  STATUS_BROKEN_FEMUR_HEX),
-            new StatusEffectEntry("BulletWound",                "Bullet Wound",                  STATUS_BULLET_HEX),
-            new StatusEffectEntry("Burnt",                      "Burnt",                         GOLD),
-            new StatusEffectEntry("Dizzy",                      "Dizzy",                         GREEN),
-            new StatusEffectEntry("Stalked",                    "Stalked",                       STATUS_STALKED_HEX),
-            new StatusEffectEntry("Cursed",                     "Cursed",                        STATUS_CURSED_HEX),
-            new StatusEffectEntry("Depressed",                  "Depressed",                     STATUS_DEPRESSED_HEX),
-            new StatusEffectEntry("Afraid",                     "Afraid",                        STATUS_AFRAID_HEX),
-            new StatusEffectEntry("Amnesia",                    "Amnesia",                       STATUS_AMNESIA_HEX),
-            new StatusEffectEntry("D07_Theif",                  "Theif",                         STATUS_THIEF_HEX),
-            new StatusEffectEntry("S08_TrashManKOS",            "Wanted by the Garbage Collectors", STATUS_TRASH_MAN_HEX),
-            new StatusEffectEntry("MessyCodeCursed",            "Cursed Sword",                  STATUS_MESSY_SWORD_HEX),
-            new StatusEffectEntry("XingsCurse",                 "Xings Curse",                   RED),
-            new StatusEffectEntry("OpenWound",                  "Open Wound",                    STATUS_AFRAID_HEX),
-            new StatusEffectEntry("Berserk",                    "Berserk",                       DARK_RED),
-            new StatusEffectEntry("ContractHaunted",            "Contract Haunted",              STATUS_CONTRACT_HEX),
-            new StatusEffectEntry("JudgedHaunted",              "Observed",                      AQUA)
+            new StatusEffectEntry(StatStatus.ADVANCEMENTS, RED),
+            new StatusEffectEntry(StatStatus.LEG, RED),
+            new StatusEffectEntry(StatStatus.RIBCAGE, DARK_RED),
+            new StatusEffectEntry(StatStatus.SKULL, STATUS_BROKEN_SKULL_HEX),
+            new StatusEffectEntry(StatStatus.ARM, STATUS_BROKEN_ARM_HEX),
+            new StatusEffectEntry(StatStatus.FEMUR, STATUS_BROKEN_FEMUR_HEX),
+            new StatusEffectEntry(StatStatus.BULLET, STATUS_BULLET_HEX),
+            new StatusEffectEntry(StatStatus.BURNT, GOLD),
+            new StatusEffectEntry(StatStatus.DIZZY, GREEN),
+            new StatusEffectEntry(StatStatus.STALKED, STATUS_STALKED_HEX),
+            new StatusEffectEntry(StatStatus.CURSED, STATUS_CURSED_HEX),
+            new StatusEffectEntry(StatStatus.DEPRESSED, STATUS_DEPRESSED_HEX),
+            new StatusEffectEntry(StatStatus.AFRAID, STATUS_AFRAID_HEX),
+            new StatusEffectEntry(StatStatus.AMNESIA, STATUS_AMNESIA_HEX),
+            new StatusEffectEntry(StatStatus.THIEF, STATUS_THIEF_HEX),
+            new StatusEffectEntry(StatStatus.WANTED, STATUS_TRASH_MAN_HEX),
+            new StatusEffectEntry(StatStatus.SWORD, STATUS_MESSY_SWORD_HEX),
+            new StatusEffectEntry(StatStatus.XING, RED),
+            new StatusEffectEntry(StatStatus.WOUND, STATUS_AFRAID_HEX),
+            new StatusEffectEntry(StatStatus.BERSERK, DARK_RED),
+            new StatusEffectEntry(StatStatus.HAUNTED, STATUS_CONTRACT_HEX),
+            new StatusEffectEntry(StatStatus.OBSERVED, AQUA)
     );
 }

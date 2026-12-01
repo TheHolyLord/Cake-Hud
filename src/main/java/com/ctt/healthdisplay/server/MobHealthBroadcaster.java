@@ -127,10 +127,12 @@ public final class MobHealthBroadcaster {
 
     /** {@code END_SERVER_TICK} 钩子。到 {@value #PUSH_INTERVAL_TICKS} tick 就跑一次。 */
     public static void tickPushIfDue(MinecraftServer server) {
-        if (++tickCounter < PUSH_INTERVAL_TICKS) return;
-        tickCounter = 0;
         if (server == null) return;
-        pushRound++;
+        int phase = tickCounter;
+        tickCounter = (tickCounter + 1) % PUSH_INTERVAL_TICKS;
+        if (phase == 0) pushRound++;
+        var players = server.getPlayerList().getPlayers();
+        if (phase >= players.size()) return;
 
         Scoreboard sb = server.getScoreboard();
         boolean hasAllHearts = ScoreboardReader.hasObjective(sb, "AllHearts");
@@ -139,13 +141,14 @@ public final class MobHealthBroadcaster {
         // 非 CTT 地图：没有 AllHearts / RedHearts / MaxHP 任何一家 → 没数据可推，直接跳过。
         // 客户端 5 s 没收到包会自动回落老路径，纯 vanilla / 别的地图世界都不受影响。
         if (!hasAllHearts && !hasRedHearts && !hasMaxHp) {
-            if (!LAST_SENT.isEmpty()) LAST_SENT.clear();
-            if (!LAST_PLAYER_STATS.isEmpty()) LAST_PLAYER_STATS.clear();
-            if (!LAST_PUSH_ROUND.isEmpty()) LAST_PUSH_ROUND.clear();
+            clearSnapshots();
             return;
         }
 
-        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+        for (int i = phase; i < players.size(); i += PUSH_INTERVAL_TICKS) {
+            ServerPlayer player = players.get(i);
+            if (!ServerPlayNetworking.canSend(player, MobHealthPayload.ID)
+                    && !ServerPlayNetworking.canSend(player, com.ctt.healthdisplay.network.NpcHealthVisibilityPayload.ID)) continue;
             try {
                 processPlayer(player, sb);
             } catch (Throwable t) {
@@ -154,15 +157,13 @@ public final class MobHealthBroadcaster {
             }
         }
 
-        // 兜底清理：DISCONNECT 钩子漏触发时的保底（例如服务器 reload / 直接杀进程）
-        if (!LAST_SENT.isEmpty()) {
-            Set<UUID> online = new HashSet<>();
-            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-                online.add(p.getUUID());
-            }
-            LAST_SENT.keySet().removeIf(uuid -> !online.contains(uuid));
-            LAST_PLAYER_STATS.keySet().removeIf(uuid -> !online.contains(uuid));
-            LAST_PUSH_ROUND.keySet().removeIf(uuid -> !online.contains(uuid));
+        // 每秒兜底清理一次。正常下线由断线事件立即清除。
+        if (phase == 0 && pushRound % 4 == 0) {
+            var playerList = server.getPlayerList();
+            LAST_SENT.keySet().removeIf(uuid -> playerList.getPlayer(uuid) == null);
+            LAST_PLAYER_STATS.keySet().removeIf(uuid -> playerList.getPlayer(uuid) == null);
+            LAST_PUSH_ROUND.keySet().removeIf(uuid -> playerList.getPlayer(uuid) == null);
+            LAST_NPCS.keySet().removeIf(uuid -> playerList.getPlayer(uuid) == null);
         }
     }
 
@@ -233,6 +234,7 @@ public final class MobHealthBroadcaster {
             }
         }
 
+        if (!ServerPlayNetworking.canSend(player, MobHealthPayload.ID)) return;
         if (candidates.isEmpty()) {
             maybeSendEmpty(player, playerStats);
             return;
@@ -458,6 +460,20 @@ public final class MobHealthBroadcaster {
         LAST_SENT.remove(uuid);
         LAST_PLAYER_STATS.remove(uuid);
         LAST_PUSH_ROUND.remove(uuid);
+    }
+
+    private static void clearSnapshots() {
+        LAST_NPCS.clear();
+        LAST_SENT.clear();
+        LAST_PLAYER_STATS.clear();
+        LAST_PUSH_ROUND.clear();
+    }
+
+    static void reset() {
+        clearSnapshots();
+        PSY_SOURCE_MEMORY.clear();
+        pushRound = 0;
+        tickCounter = 0;
     }
 
     private record Candidate(Entity entity, int hp, int maxHp, double dist) {}

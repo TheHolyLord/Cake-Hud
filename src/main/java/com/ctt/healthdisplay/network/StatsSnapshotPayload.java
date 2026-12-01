@@ -1,6 +1,6 @@
 package com.ctt.healthdisplay.network;
 
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -82,6 +82,10 @@ public record StatsSnapshotPayload(
 ) implements CustomPacketPayload {
 
     public static final byte CURRENT_VERSION = 3;
+    public static final int MAX_STAGES = 2048;
+    public static final int MAX_PLAYERS = 512;
+    public static final int MAX_TOTAL_ROWS = 32_768;
+    private static final int MAX_STRING_BYTES = 256;
 
     public static final CustomPacketPayload.Type<StatsSnapshotPayload> ID = new CustomPacketPayload.Type<>(
             Identifier.fromNamespaceAndPath("ctt-health-display", "stats_snapshot")
@@ -255,7 +259,7 @@ public record StatsSnapshotPayload(
         int unattributedKills    = buf.readVarInt();
         int representativeIdx    = buf.readVarInt();
 
-        int nStages = buf.readVarInt();
+        int nStages = PayloadLimits.readCount(buf, "stages", MAX_STAGES, 22);
         List<StageEntry> stages = new ArrayList<>(nStages);
         for (int i = 0; i < nStages; i++) {
             String gameId    = readShortString(buf);
@@ -270,7 +274,8 @@ public record StatsSnapshotPayload(
                     enterMs, exitMs, inProgress));
         }
 
-        int nPlayers = buf.readVarInt();
+        int nPlayers = PayloadLimits.readCount(buf, "players", MAX_PLAYERS, 28);
+        int remainingRows = MAX_TOTAL_ROWS;
         List<PlayerEntry> players = new ArrayList<>(nPlayers);
         for (int i = 0; i < nPlayers; i++) {
             UUID uuid = buf.readUUID();
@@ -286,7 +291,8 @@ public record StatsSnapshotPayload(
             int takenMax   = buf.readVarInt();
             int lastSeenIdx= buf.readVarInt();
 
-            int nRows = buf.readVarInt();
+            int nRows = PayloadLimits.readCount(buf, "stage rows", Math.min(nStages, remainingRows), 10);
+            remainingRows -= nRows;
             List<StageRow> rows = new ArrayList<>(nRows);
             for (int j = 0; j < nRows; j++) {
                 int stageIdx = buf.readVarInt();
@@ -337,18 +343,11 @@ public record StatsSnapshotPayload(
 
     /** 玩家名 / stageKey 串：限长 256，超出截断（防 DoS）。 */
     private static void writeShortString(FriendlyByteBuf buf, String s) {
-        if (s == null) s = "";
-        byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        buf.writeVarInt(b.length);
-        buf.writeBytes(b);
+        PayloadLimits.writeString(buf, s, MAX_STRING_BYTES);
     }
 
     private static String readShortString(FriendlyByteBuf buf) {
-        int len = buf.readVarInt();
-        if (len <= 0) return "";
-        byte[] b = new byte[len];
-        buf.readBytes(b);
-        return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        return PayloadLimits.readString(buf, MAX_STRING_BYTES);
     }
 
     @Override

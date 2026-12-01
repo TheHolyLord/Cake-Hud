@@ -44,8 +44,11 @@ public class ConfigScreen extends Screen implements PreviewDrag {
     private boolean hidePersonalBar;
     private boolean hideTeamBar;
     private boolean hideMobBars;
+    private boolean showBossBarsWhenHidden;
+    private boolean showNormalMobBarsWhenHidden;
     private boolean showArrowPreview;
     private boolean showShieldCooldown;
+    private boolean hideShieldWhenReady;
     private boolean shieldHorizontal;
     private int shieldSize;
 
@@ -131,8 +134,11 @@ public class ConfigScreen extends Screen implements PreviewDrag {
             hidePersonalBar = cfg.hidePersonalBar;
             hideTeamBar = cfg.hideTeamBar;
             hideMobBars = cfg.hideMobBars;
+            showBossBarsWhenHidden = cfg.showBossBarsWhenHidden;
+            showNormalMobBarsWhenHidden = cfg.showNormalMobBarsWhenHidden;
             showArrowPreview = cfg.showArrowPreview;
             showShieldCooldown = cfg.showShieldCooldown;
+            hideShieldWhenReady = cfg.hideShieldWhenReady;
             enemyBarOpacity = cfg.enemyBarOpacity;
             enemyTextOpacity = cfg.enemyTextOpacity;
             playerBarOpacity = cfg.playerBarOpacity;
@@ -183,6 +189,12 @@ public class ConfigScreen extends Screen implements PreviewDrag {
         optionButtons.add(Button.builder(shieldCooldownBtnText(), btn -> {
             showShieldCooldown = !showShieldCooldown;
             btn.setMessage(shieldCooldownBtnText());
+        }).bounds(x, y, btnW, OPTION_BTN_H).build());
+        y += OPTION_SPACING;
+
+        optionButtons.add(Button.builder(option("hide_shield_when_ready", onOff(hideShieldWhenReady)), btn -> {
+            hideShieldWhenReady = !hideShieldWhenReady;
+            btn.setMessage(option("hide_shield_when_ready", onOff(hideShieldWhenReady)));
         }).bounds(x, y, btnW, OPTION_BTN_H).build());
         y += OPTION_SPACING;
 
@@ -324,6 +336,16 @@ public class ConfigScreen extends Screen implements PreviewDrag {
         optionButtons.add(Button.builder(hideMobBarsBtnText(), btn -> {
             hideMobBars = !hideMobBars;
             btn.setMessage(hideMobBarsBtnText());
+        }).bounds(x, y, btnW, OPTION_BTN_H).build());
+        y += OPTION_SPACING;
+        optionButtons.add(Button.builder(option("show_boss_bars_when_hidden", onOff(showBossBarsWhenHidden)), btn -> {
+            showBossBarsWhenHidden = !showBossBarsWhenHidden;
+            btn.setMessage(option("show_boss_bars_when_hidden", onOff(showBossBarsWhenHidden)));
+        }).bounds(x, y, btnW, OPTION_BTN_H).build());
+        y += OPTION_SPACING;
+        optionButtons.add(Button.builder(option("show_normal_mob_bars_when_hidden", onOff(showNormalMobBarsWhenHidden)), btn -> {
+            showNormalMobBarsWhenHidden = !showNormalMobBarsWhenHidden;
+            btn.setMessage(option("show_normal_mob_bars_when_hidden", onOff(showNormalMobBarsWhenHidden)));
         }).bounds(x, y, btnW, OPTION_BTN_H).build());
         y += OPTION_SPACING + 6;
 
@@ -829,8 +851,11 @@ public class ConfigScreen extends Screen implements PreviewDrag {
         ModConfig.INSTANCE.hidePersonalBar = hidePersonalBar;
         ModConfig.INSTANCE.hideTeamBar = hideTeamBar;
         ModConfig.INSTANCE.hideMobBars = hideMobBars;
+        ModConfig.INSTANCE.showBossBarsWhenHidden = showBossBarsWhenHidden;
+        ModConfig.INSTANCE.showNormalMobBarsWhenHidden = showNormalMobBarsWhenHidden;
         ModConfig.INSTANCE.showArrowPreview = showArrowPreview;
         ModConfig.INSTANCE.showShieldCooldown = showShieldCooldown;
+        ModConfig.INSTANCE.hideShieldWhenReady = hideShieldWhenReady;
         ModConfig.INSTANCE.enemyBarOpacity = enemyBarOpacity;
         ModConfig.INSTANCE.enemyTextOpacity = enemyTextOpacity;
         ModConfig.INSTANCE.playerBarOpacity = playerBarOpacity;

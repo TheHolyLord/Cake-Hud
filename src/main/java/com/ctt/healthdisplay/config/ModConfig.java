@@ -52,11 +52,14 @@ public class ModConfig {
     public boolean hidePersonalBar = true;
     public boolean hideTeamBar = true;
     public boolean hideMobBars = false;
+    public boolean showBossBarsWhenHidden = false;
+    public boolean showNormalMobBarsWhenHidden = false;
     public boolean showArrowPreview = true;
     // 负值表示跟随快捷栏，拖动后保存为屏幕上的相对位置。
     public float arrowPreviewX = -1f;
     public float arrowPreviewY = -1f;
     public boolean showShieldCooldown = true;
+    public boolean hideShieldWhenReady = false;
     public static final float DEFAULT_SHIELD_X = 0.5f;
     public static final float DEFAULT_SHIELD_Y = -1f;
     public float shieldX = DEFAULT_SHIELD_X;
@@ -127,7 +130,7 @@ public class ModConfig {
      * L 键面板的数据切片范围。
      * <ul>
      *   <li>0 = SESSION：整局累计（既有行为，session 总）</li>
-     *   <li>1 = CURRENT_STAGE：仅当前关累计（{@link com.ctt.healthdisplay.server.PlayerDamageStats#snapshotOf(com.ctt.healthdisplay.server.StageKey)}）</li>
+     *   <li>1 = CURRENT_STAGE：仅当前关累计（{@link com.ctt.healthdisplay.server.PlayerDamageStats#snapshotOf(com.ctt.healthdisplay.stats.StageKey)}）</li>
      * </ul>
      * 由 [C] / [S] 按钮在 Screen 模式下切换。
      */
@@ -201,42 +204,45 @@ public class ModConfig {
     private static final Path CONFIG_PATH = FabricLoader.getInstance()
             .getConfigDir().resolve("ctt-health-display.json");
 
+    private static final com.ctt.healthdisplay.storage.SafeFile FILE = new com.ctt.healthdisplay.storage.SafeFile(CONFIG_PATH);
+
     public void save() {
-        try (Writer writer = Files.newBufferedWriter(CONFIG_PATH)) {
-            GSON.toJson(this, writer);
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+        FILE.save(path -> {
+            try (Writer writer = Files.newBufferedWriter(path)) {
+                GSON.toJson(this, writer);
+            }
+        });
     }
 
     public static void load() {
-        if (Files.exists(CONFIG_PATH)) {
-            try (Reader reader = Files.newBufferedReader(CONFIG_PATH)) {
-                JsonObject settings = GSON.fromJson(reader, JsonObject.class);
-                if (settings != null) {
-                    ModConfig loaded = GSON.fromJson(settings, ModConfig.class);
-                    loaded.migrate(settings);
-                    INSTANCE = loaded;
-                    return;
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-        INSTANCE = new ModConfig();
+        reload();
     }
 
     /**
      * 从磁盘重新读取 {@code config/ctt-health-display.json} 并替换 {@link #INSTANCE}。
      * 供 {@code /ctthd reload} 客户端命令调用；修改 hideHudOnBerserk 等隐藏项后无需重启游戏。
      *
-     * @return 是否成功读到已有配置文件（文件不存在时使用默认值，仍返回 {@code true}）
      */
-    public static boolean reload() {
-        boolean existed = Files.exists(CONFIG_PATH);
-        load();
-        return existed;
+    public static ReloadResult reload() {
+        try {
+            ModConfig loaded = FILE.load(path -> {
+                try (Reader reader = Files.newBufferedReader(path)) {
+                    JsonObject settings = GSON.fromJson(reader, JsonObject.class);
+                    if (settings == null) return null;
+                    ModConfig config = GSON.fromJson(settings, ModConfig.class);
+                    config.migrate(settings);
+                    return config;
+                }
+            });
+            INSTANCE = loaded != null ? loaded : new ModConfig();
+            return loaded != null ? ReloadResult.LOADED : ReloadResult.MISSING;
+        } catch (java.io.IOException ex) {
+            org.slf4j.LoggerFactory.getLogger(ModConfig.class).warn(ex.getMessage(), ex);
+            return ReloadResult.FAILED;
+        }
     }
+
+    public enum ReloadResult { LOADED, MISSING, FAILED }
 
     /**
      * 兼容 v5.2.0 以前只有 boolean `showMobHeadHP` 的旧 config：
@@ -274,6 +280,9 @@ public class ModConfig {
         subtitleOpacity = sanitizedTitleOpacity(subtitleOpacity);
         if (hiddenStatRows == null) hiddenStatRows = new java.util.HashSet<>();
         hiddenStatRows.remove(null);
+        hiddenStatRows = hiddenStatRows.stream()
+                .map(com.ctt.healthdisplay.health.StatStatus::migrateRowId)
+                .collect(java.util.stream.Collectors.toCollection(java.util.HashSet::new));
         var oldStatsVisibility = settings.get("statsVisibility");
         if (oldStatsVisibility != null && oldStatsVisibility.isJsonPrimitive()
                 && oldStatsVisibility.getAsJsonPrimitive().isNumber()) {

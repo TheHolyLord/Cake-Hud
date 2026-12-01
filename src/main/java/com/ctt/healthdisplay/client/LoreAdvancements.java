@@ -16,6 +16,7 @@ public final class LoreAdvancements {
     private static Screen owner;
     private static Object tab;
     private static boolean tabSeen;
+    private static boolean renderedBeforePaginatedDebug;
     private static Node hovered, pinned, cachedNode;
     private static boolean cachedPinned, pressing, pressingCard, draggingCard, cardMoved;
     private static PopupWindow.Seg pressedSegment;
@@ -36,6 +37,7 @@ public final class LoreAdvancements {
             reset();
         }
         tabSeen = false;
+        renderedBeforePaginatedDebug = false;
         hovered = null;
     }
 
@@ -66,6 +68,25 @@ public final class LoreAdvancements {
     }
 
     public static void render(GuiGraphicsExtractor ctx, boolean down) {
+        if (!renderedBeforePaginatedDebug) renderCard(ctx, down);
+    }
+
+    public static void renderBeforePaginatedDebug(GuiGraphicsExtractor ctx, boolean down) {
+        // 分页进度在平移过的坐标系里画调试面板，词条卡片使用屏幕坐标。
+        var pose = ctx.pose();
+        pose.pushMatrix();
+        try {
+            pose.identity();
+            renderCard(ctx, down);
+            renderedBeforePaginatedDebug = true;
+        } finally {
+            pose.popMatrix();
+        }
+        // 让分页进度自己的 ID、完成条件和滚动提示处于卡片上层。
+        if (card != null) ctx.nextStratum();
+    }
+
+    private static void renderCard(GuiGraphicsExtractor ctx, boolean down) {
         // 只有当前帧原版或分页进度提交的图标悬停能显示未固定的窗口。
         Node next = pinned != null ? pinned : down ? null : hovered;
         if (next == null) {

@@ -1,16 +1,13 @@
 package com.ctt.healthdisplay.hud;
 
+import com.ctt.healthdisplay.stats.TakenSnapshot;
+import com.ctt.healthdisplay.stats.DamageSnapshot;
 import com.ctt.healthdisplay.client.ClientDamageProbe;
 import com.ctt.healthdisplay.client.ClientStatsCache;
 import com.ctt.healthdisplay.config.ModConfig;
 import com.ctt.healthdisplay.config.ServerConfig;
-import com.ctt.healthdisplay.server.AttackerProbe;
-import com.ctt.healthdisplay.server.DamageProbe;
-import com.ctt.healthdisplay.server.PlayerDamageStats;
-import com.ctt.healthdisplay.server.PlayerKillStats;
-import com.ctt.healthdisplay.server.PlayerTakenStats;
-import com.ctt.healthdisplay.server.StageKey;
-import com.ctt.healthdisplay.server.filter.WeaponIdResolver;
+import com.ctt.healthdisplay.stats.LocalStats;
+import com.ctt.healthdisplay.stats.StageKey;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -99,7 +96,7 @@ public final class DamagePanelRenderer {
     private DamagePanelRenderer() {}
 
     /** 整个面板高度（依赖快照内容 + 详情模式）。 */
-    public static int measureHeight(PlayerDamageStats.Snapshot snap, boolean detailed) {
+    public static int measureHeight(DamageSnapshot snap, boolean detailed) {
         int h = TITLE_H + STAGE_LOC_H + SUMMARY_H;
         // v8.x · 主手武器 G7b 摘要行始终保留——即使空手也显示 weapon=empty 占位
         h += WEAPON_G7B_H;
@@ -154,12 +151,12 @@ public final class DamagePanelRenderer {
         ModConfig cfg = ModConfig.INSTANCE;
         if (!cfg.damagePanelHudVisible) return;
         // v6.6.0 · M1 · 切片：根据 ModConfig.damagePanelStageScope 决定取 session 总还是当前关
-        PlayerDamageStats.Snapshot snap = currentScopedSnapshot();
+        DamageSnapshot snap = currentScopedSnapshot();
         // session 总没数据时直接收起；切片视图即便 session 有数据但当前关还没数据也允许显示
         // （展示空表头 + "暂无数据"占位，方便玩家看到"已切到当前关 + 它是空的"）
         // v7.0.0 · 服务端没装 mod（公服）时 sessionSnap 永远空——但只要客户端探针有数据
         // 就允许显示面板：玩家能看到 CDP 顶栏行的"客户端可见伤害"，而归属表保持"暂无归属数据"。
-        PlayerDamageStats.Snapshot sessionSnap = ClientStatsCache.damageSnapshot();
+        DamageSnapshot sessionSnap = ClientStatsCache.damageSnapshot();
         boolean serverHasData = sessionSnap.live() || sessionSnap.grandTotal() != 0
                 || sessionSnap.unattributedAll() != 0 || !sessionSnap.players().isEmpty();
         boolean clientProbeHasData = ClientDamageProbe.INSTANCE.hasAnyData();
@@ -186,7 +183,7 @@ public final class DamagePanelRenderer {
      * <p>v6.6.5 M6 · 改走 {@link ClientStatsCache}：集成服务器直读，专用服务器 / LAN
      * 远程客户端走 S2C payload 缓存。
      */
-    public static PlayerDamageStats.Snapshot currentScopedSnapshot() {
+    public static DamageSnapshot currentScopedSnapshot() {
         ModConfig cfg = ModConfig.INSTANCE;
         if (cfg.damagePanelStageScope == ModConfig.STAGE_SCOPE_CURRENT) {
             StageKey key = ClientStatsCache.representativeStageKey();
@@ -202,7 +199,7 @@ public final class DamagePanelRenderer {
      * @param interactive   是否处于可交互状态（鼠标可见）：显示 "≡" 拖拽手柄 + 按钮 hover
      */
     public static void drawCore(GuiGraphicsExtractor ctx, Font tr,
-                                PlayerDamageStats.Snapshot snap,
+                                DamageSnapshot snap,
                                 int x, int y, boolean detailed,
                                 int hoveredButton, boolean interactive) {
         drawTitleBar(ctx, tr, snap, x, y, hoveredButton, interactive);
@@ -235,7 +232,7 @@ public final class DamagePanelRenderer {
             // v6.5.2 · 玩家占比 = self.confirmed / grandTotal（仅 L1~L8）。
             //   L9 (NONE/FILTER/HEAL) 不进 grandTotal，独立展示在下方"未归属"区域。
             long grandTotal = snap.grandTotal();
-            for (PlayerDamageStats.PlayerRow row : snap.players()) {
+            for (DamageSnapshot.Row row : snap.players()) {
                 drawPlayerRow(ctx, tr, row, grandTotal, x, cy, detailed);
                 cy += detailed ? ROW_H_DETAIL : ROW_H_COMPACT;
             }
@@ -252,7 +249,7 @@ public final class DamagePanelRenderer {
     }
 
     private static void drawTitleBar(GuiGraphicsExtractor ctx, Font tr,
-                                     PlayerDamageStats.Snapshot snap,
+                                     DamageSnapshot snap,
                                      int x, int y, int hoveredButton, boolean interactive) {
         String status;
         int statusColor;
@@ -288,14 +285,14 @@ public final class DamagePanelRenderer {
      * <p>v6.6.0 hotfix · 顺序：[X] 清零、[*] 详情/紧凑、[S]/[C] 切片。
      * 不再有 start/stop / freeze（参见 {@link #BTN_COUNT}）。
      */
-    public static String[] buttonLabels(PlayerDamageStats.Snapshot snap) {
+    public static String[] buttonLabels(DamageSnapshot snap) {
         String scope = ModConfig.INSTANCE.damagePanelStageScope == ModConfig.STAGE_SCOPE_CURRENT
                 ? "[S]" : "[C]";
         return new String[] { "[X]", "[*]", scope };
     }
 
     /** 按钮 tooltip。供 hover 态显示。 */
-    public static String[] buttonTooltips(PlayerDamageStats.Snapshot snap) {
+    public static String[] buttonTooltips(DamageSnapshot snap) {
         return new String[] {
                 "清零累计",
                 ModConfig.INSTANCE.damagePanelDetailed ? "切到紧凑模式" : "切到详情模式",
@@ -336,7 +333,7 @@ public final class DamagePanelRenderer {
         int p95;
         int p95Samples;
         if (localUuid == null) {
-            weaponId = WeaponIdResolver.EMPTY;
+            weaponId = "empty";
             dpsActive = 0L;
             p95 = -1;
             p95Samples = 0;
@@ -422,7 +419,7 @@ public final class DamagePanelRenderer {
     }
 
     private static void drawSummary(GuiGraphicsExtractor ctx, Font tr,
-                                    PlayerDamageStats.Snapshot snap, int x, int y) {
+                                    DamageSnapshot snap, int x, int y) {
         // v6.5.2 · grandTotal = sum(L1..L8)（玩家百分比分母）。L9 三子层独立展示。
         long grandTotal = snap.grandTotal();
         int grandEvents = snap.totalEvents();
@@ -430,7 +427,7 @@ public final class DamagePanelRenderer {
         double dps = durSec > 0.05 ? grandTotal / durSec : 0.0;
         double avg = grandEvents > 0 ? (double) grandTotal / grandEvents : 0.0;
         // v6.6.0 · M1 · 切片对齐：summary 的"承伤总"也按 scope 取
-        PlayerTakenStats.Snapshot ts = currentScopedTakenSnapshot();
+        TakenSnapshot ts = currentScopedTakenSnapshot();
         String dpsText = ModConfig.INSTANCE.compactHudNumbers && dps >= 1000
                 ? HudNumbers.amount(Math.round(dps)) : String.format("%.0f", dps);
         String averageText = ModConfig.INSTANCE.compactHudNumbers && avg >= 1000
@@ -465,7 +462,7 @@ public final class DamagePanelRenderer {
     }
 
     /** v6.6.0 · M1 · 按 scope 取 PlayerTakenStats 快照（v6.6.5 M6 · 改走 ClientStatsCache）。 */
-    private static PlayerTakenStats.Snapshot currentScopedTakenSnapshot() {
+    private static TakenSnapshot currentScopedTakenSnapshot() {
         if (ModConfig.INSTANCE.damagePanelStageScope == ModConfig.STAGE_SCOPE_CURRENT) {
             return ClientStatsCache.takenSnapshotOf(ClientStatsCache.representativeStageKey());
         }
@@ -473,7 +470,7 @@ public final class DamagePanelRenderer {
     }
 
     private static void drawPlayerRow(GuiGraphicsExtractor ctx, Font tr,
-                                      PlayerDamageStats.PlayerRow row, long grandTotal,
+                                      DamageSnapshot.Row row, long grandTotal,
                                       int x, int y, boolean detailed) {
         double pct = row.percent(grandTotal);
 
@@ -528,7 +525,7 @@ public final class DamagePanelRenderer {
     }
 
     private static void drawUnattributed(GuiGraphicsExtractor ctx, Font tr,
-                                         PlayerDamageStats.Snapshot snap,
+                                         DamageSnapshot snap,
                                          int x, int y, boolean detailed) {
         // v6.5.2 · 未归属总览（NONE + FILTER + HEAL）。
         //   注意：grandTotal 不含 L9，未归属总和与 grandTotal 是并列展示，不再算百分比（无意义）。
@@ -570,13 +567,13 @@ public final class DamagePanelRenderer {
     }
 
     private static void drawLayerFooter(GuiGraphicsExtractor ctx, Font tr,
-                                        PlayerDamageStats.Snapshot snap, int x, int y) {
+                                        DamageSnapshot snap, int x, int y) {
         long[] lc = snap.globalLayerCounts();
-        AttackerProbe.Layer[] values = AttackerProbe.Layer.values();
+        var tags = LocalStats.DAMAGE_LAYER_TAGS;
         StringBuilder sb = new StringBuilder();
-        for (AttackerProbe.Layer l : values) {
+        for (int i = 0; i < Math.min(lc.length, tags.size()); i++) {
             if (sb.length() > 0) sb.append(' ');
-            sb.append(l.shortTag()).append('=').append(HudNumbers.amount(lc[l.ordinal()]));
+            sb.append(tags.get(i)).append('=').append(HudNumbers.amount(lc[i]));
         }
         ctx.text(tr, Component.literal(sb.toString()), x + PADDING_X, y, COLOR_LABEL, true);
         String hint = "L 开面板 · 任何 Screen 下均可点按钮 · 拖 [+] 移动";
@@ -683,11 +680,8 @@ public final class DamagePanelRenderer {
     public static void handleButton(int idx, Minecraft mc) {
         switch (idx) {
             case 0 -> {
-                PlayerDamageStats.clear();
-                if (DamageProbe.isSessionActive()) {
-                    DamageProbe.stopSession();
-                    DamageProbe.startSession();
-                }
+                var local = LocalStats.current();
+                if (local != null) local.clearDamage();
                 // v7.0.0 · P0 客户端探针：服务端归属数据与客户端聚合数据语义同档，一并清零
                 ClientDamageProbe.INSTANCE.clearAll();
                 feedback(mc, "\u4f24\u5bb3\u5206\u914d\u6570\u636e\u5df2\u6e05\u96f6\uff08\u542b\u5ba2\u6237\u7aef\u63a2\u9488\uff09");

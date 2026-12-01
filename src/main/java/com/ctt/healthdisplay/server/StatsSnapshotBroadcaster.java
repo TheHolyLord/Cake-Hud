@@ -1,5 +1,9 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.TakenSnapshot;
+import com.ctt.healthdisplay.stats.KillSnapshot;
+import com.ctt.healthdisplay.stats.DamageSnapshot;
+import com.ctt.healthdisplay.stats.StageKey;
 import com.ctt.healthdisplay.network.StatsSnapshotPayload;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.MinecraftServer;
@@ -61,8 +65,15 @@ public final class StatsSnapshotBroadcaster {
         if (++tickCounter < PUSH_INTERVAL_TICKS) return;
         tickCounter = 0;
         if (server == null) return;
-        // 没玩家在线就跳过 build（节省 CPU；下次有人 JOIN 时单独触发首推）
-        if (server.getPlayerList().getPlayers().isEmpty()) return;
+        var players = server.getPlayerList().getPlayers();
+        boolean hasReceiver = false;
+        for (ServerPlayer player : players) {
+            if (ServerPlayNetworking.canSend(player, StatsSnapshotPayload.ID)) {
+                hasReceiver = true;
+                break;
+            }
+        }
+        if (!hasReceiver) return;
         StatsSnapshotPayload payload;
         try {
             payload = build();
@@ -77,7 +88,7 @@ public final class StatsSnapshotBroadcaster {
 
     /** 单个玩家首推（{@code JOIN} 钩子用）。 */
     public static void pushTo(ServerPlayer player) {
-        if (player == null) return;
+        if (player == null || !ServerPlayNetworking.canSend(player, StatsSnapshotPayload.ID)) return;
         StatsSnapshotPayload payload;
         try {
             payload = build();
@@ -89,6 +100,7 @@ public final class StatsSnapshotBroadcaster {
     }
 
     private static void sendSafely(ServerPlayer p, StatsSnapshotPayload payload) {
+        if (!ServerPlayNetworking.canSend(p, StatsSnapshotPayload.ID)) return;
         try {
             ServerPlayNetworking.send(p, payload);
         } catch (Throwable t) {
@@ -123,13 +135,16 @@ public final class StatsSnapshotBroadcaster {
                 .thenComparing(k -> str(k.stageType()))
                 .thenComparing(k -> str(k.gameId())));
 
+        if (sortedKeys.size() > StatsSnapshotPayload.MAX_STAGES) {
+            sortedKeys = sortedKeys.subList(sortedKeys.size() - StatsSnapshotPayload.MAX_STAGES, sortedKeys.size());
+        }
         Map<StageKey, Integer> stageIdx = new HashMap<>(sortedKeys.size());
         List<StatsSnapshotPayload.StageEntry> stages = new ArrayList<>(sortedKeys.size());
         // 每 stage 只取一次 snapshotOf，避免 O(玩家 × 关) 重复构造（snapshotOf 会
         // 复制整个 entries map，4 玩家 × 20 关 = 80 次会成为热点）。
-        Map<StageKey, Map<UUID, PlayerDamageStats.PlayerRow>> dmgStageRows = new HashMap<>();
-        Map<StageKey, Map<UUID, PlayerTakenStats.PlayerRow>>  takStageRows = new HashMap<>();
-        Map<StageKey, Map<UUID, PlayerKillStats.PlayerRow>>   kilStageRows = new HashMap<>();
+        Map<StageKey, Map<UUID, DamageSnapshot.Row>> dmgStageRows = new HashMap<>();
+        Map<StageKey, Map<UUID, TakenSnapshot.Row>>  takStageRows = new HashMap<>();
+        Map<StageKey, Map<UUID, KillSnapshot.Row>>   kilStageRows = new HashMap<>();
         for (StageKey k : sortedKeys) {
             stageIdx.put(k, stages.size());
             long enter = StageBoundaryDispatcher.stageEnterMs(k);
@@ -137,15 +152,15 @@ public final class StatsSnapshotBroadcaster {
             boolean inProg = StageBoundaryDispatcher.isStageInProgress(k);
             stages.add(StatsSnapshotPayload.StageEntry.fromKey(k, enter, exit, inProg));
 
-            Map<UUID, PlayerDamageStats.PlayerRow> dr = new HashMap<>();
+            Map<UUID, DamageSnapshot.Row> dr = new HashMap<>();
             for (var r : PlayerDamageStats.snapshotOf(k).players()) dr.put(r.uuid(), r);
             dmgStageRows.put(k, dr);
 
-            Map<UUID, PlayerTakenStats.PlayerRow> tr = new HashMap<>();
+            Map<UUID, TakenSnapshot.Row> tr = new HashMap<>();
             for (var r : PlayerTakenStats.snapshotOf(k).players()) tr.put(r.uuid(), r);
             takStageRows.put(k, tr);
 
-            Map<UUID, PlayerKillStats.PlayerRow> kr = new HashMap<>();
+            Map<UUID, KillSnapshot.Row> kr = new HashMap<>();
             for (var r : PlayerKillStats.snapshotOf(k).players()) kr.put(r.uuid(), r);
             kilStageRows.put(k, kr);
         }
@@ -155,18 +170,18 @@ public final class StatsSnapshotBroadcaster {
         int repIdx = repKey == null ? -1 : stageIdx.getOrDefault(repKey, -1);
 
         // ---- 2) 玩家全集（三家 union）----
-        // 用 server snapshot 拿"name"，并保留 PlayerDamageStats.PlayerRow 里的 events/maxHit
+        // 用 server snapshot 拿"name"，并保留 DamageSnapshot.Row 里的 events/maxHit
         // 字段（getter 没暴露这些，只能从 snapshot.players() 拿）。
         var dmgSnap = PlayerDamageStats.snapshot();
         var kilSnap = PlayerKillStats.snapshot();
         var takSnap = PlayerTakenStats.snapshot();
 
         // UUID → 各家 row 的索引（缺则 null）
-        Map<UUID, PlayerDamageStats.PlayerRow> dmgRows = new HashMap<>();
+        Map<UUID, DamageSnapshot.Row> dmgRows = new HashMap<>();
         for (var r : dmgSnap.players()) dmgRows.put(r.uuid(), r);
-        Map<UUID, PlayerKillStats.PlayerRow>   kilRows = new HashMap<>();
+        Map<UUID, KillSnapshot.Row>   kilRows = new HashMap<>();
         for (var r : kilSnap.players()) kilRows.put(r.uuid(), r);
-        Map<UUID, PlayerTakenStats.PlayerRow>  takRows = new HashMap<>();
+        Map<UUID, TakenSnapshot.Row>  takRows = new HashMap<>();
         for (var r : takSnap.players()) takRows.put(r.uuid(), r);
 
         Set<UUID> allUuids = new LinkedHashSet<>();
@@ -180,7 +195,9 @@ public final class StatsSnapshotBroadcaster {
         // 如果玩家完全无 stats 数据但有 lastSeen，HUD 显示 EMPTY 是合理的（设计 §5.5 兜底）。
 
         List<StatsSnapshotPayload.PlayerEntry> playerEntries = new ArrayList<>(allUuids.size());
+        int remainingRows = StatsSnapshotPayload.MAX_TOTAL_ROWS;
         for (UUID uuid : allUuids) {
+            if (playerEntries.size() == StatsSnapshotPayload.MAX_PLAYERS) break;
             var pd = dmgRows.get(uuid);
             var pk = kilRows.get(uuid);
             var pt = takRows.get(uuid);
@@ -202,6 +219,7 @@ public final class StatsSnapshotBroadcaster {
             // per-stage rows（用预构造的 stage row 缓存，避免 O(玩家 × 关) snapshot）
             List<StatsSnapshotPayload.StageRow> rows = new ArrayList<>();
             for (StageKey sk : sortedKeys) {
+                if (remainingRows == 0) break;
                 var sdR = dmgStageRows.get(sk).get(uuid);
                 var stR = takStageRows.get(sk).get(uuid);
                 var kR  = kilStageRows.get(sk).get(uuid);
@@ -217,6 +235,7 @@ public final class StatsSnapshotBroadcaster {
                 if (sd == 0 && st_ == 0 && kk == 0 && kb == 0 && ka == 0
                         && sdEv == 0 && sdMax == 0 && stEv == 0 && stMax == 0) continue;
 
+                remainingRows--;
                 rows.add(new StatsSnapshotPayload.StageRow(
                         stageIdx.get(sk), sd, st_, kk, kb, ka,
                         sdEv, sdMax, stEv, stMax

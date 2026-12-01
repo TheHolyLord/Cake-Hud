@@ -11,7 +11,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | Mod ID | `ctt-health-display` |
-| 当前版本 | `2.0.2`（构建标记 `2.0.2-r92`） |
+| 当前版本 | `2.0.4`（构建标记 `2.0.4-r101`） |
 | Minecraft | `~26.3` |
 | Fabric Loader | `>= 0.19.3`（构建使用 `0.19.5`） |
 | Fabric API | `0.162.0+26.3` |
@@ -30,8 +30,10 @@
 - **队友头顶血条**：抬到名字上方，世界空间渲染，每行最多四组、超出向上换行；长度用 30–100 滑块调整，心形按默认长度 80 绘制。
 - **敌人头顶血条**：带轮廓与高光样式，额外心用黄色并跟随血量变化；名称、护甲抗性、额外心、血量数字、血条可分别开关，长度固定不随数字位数变化，可隐藏 NPC 血量。
 - **数字简写**：`1500 → 1.5K`、`2400000 → 2.4M`，更大值可达 `B` / `T`，覆盖快捷栏状态、队友列表、属性面板、头顶血量与伤害统计。
-- **盾牌冷却**：可选横向长条或竖向指示器，大小、透明度可调；持弓时显示下一支箭预览并可拖动位置。
+- **盾牌冷却**：可选横向长条或竖向指示器，大小、透明度可调，可开启「冷却结束后隐藏」；持弓时显示下一支箭预览并可拖动位置。
 - **屏幕标题**：标题与副标题各有水平位置、垂直位置、大小和透明度；旧配置的共用位置会沿用并拆分。
+- **敌人 Boss 栏筛选**：隐藏敌人顶部血条时，可分别保留 Boss 或普通敌人的顶部血条，类型由服务端按地图选中的敌人识别下发。
+- **属性状态译名**：内置 28 个简体中文状态名；地图作者可在数据包 `data/ctt-health-display/stats/statuses.json` 追加状态与译名，重载数据包即生效。
 - **设置界面**：按 `F8` 打开，队友列表、属性面板、盾牌冷却、箭矢提示均可在预览中拖动。
 
 ### 战斗统计（实验性）
@@ -76,8 +78,8 @@
 ./gradlew build          # Windows: gradlew.bat build
 ```
 产物位于 `build/libs/`（构建脚本会去掉 `-rNN` 内部标记，只留正式版本号）：
-- `cake-tower-hud-2.0.2.jar`：模组主文件，放入 `.minecraft/mods`。
-- `cake-tower-hud-2.0.2-sources.jar`：源码包。
+- `cake-tower-hud-2.0.4.jar`：模组主文件，放入 `.minecraft/mods`。
+- `cake-tower-hud-2.0.4-sources.jar`：源码包。
 
 ### 开发运行
 ```bash
@@ -103,13 +105,15 @@ Cake-Tower-HUD-Plus/
 │   ├── java/com/ctt/healthdisplay/
 │   │   ├── CttHealthDisplay.java  # 客户端入口与按键注册
 │   │   ├── ModMenuIntegration.java
-│   │   ├── client/               # 客户端缓存、探针、识别器、统计行标识
+│   │   ├── client/               # 客户端缓存、探针、识别器、统计行标识、ViewStats 名称补全
 │   │   ├── config/               # 配置模型、设置主界面与各分页（标题 / 盾牌 / 属性筛选 / 头顶样式 / 预览拖动）
-│   │   ├── health/              # 血量 / 属性 / 怪物血量数据模型、属性标签
-│   │   ├── hud/                  # 各 HUD 渲染器、碎心图标、头顶样式、数字简写
+│   │   ├── health/              # 血量 / 属性 / 怪物血量数据模型、属性标签与状态定义
+│   │   ├── hud/                  # 各 HUD 渲染器、碎心图标、头顶样式、数字简写、头顶可见性缓存
 │   │   ├── mixin/               # 客户端 Mixin（标题文本、Lore 交互等）
-│   │   ├── network/              # S2C 网络 payload 与 codec（含 NPC 血量可见性）
-│   │   └── server/              # 服务端统计、归属、广播、命令与服务端 Mixin
+│   │   ├── network/              # S2C 网络 payload 与 codec、PayloadLimits 校验
+│   │   ├── server/              # 服务端统计、归属、广播、ViewStats 调度、数据包状态读取、命令与服务端 Mixin
+│   │   ├── stats/               # 客户端 / 服务端共用的统计快照模型与关卡键、关卡名
+│   │   └── storage/             # 统计持久化：原子写盘（SafeFile）与最新快照写入
 │   └── resources/
 │       ├── fabric.mod.json
 │       ├── ctt-health-display.mixins.json
@@ -117,7 +121,7 @@ Cake-Tower-HUD-Plus/
 │       ├── pack.mcmeta
 │       ├── stage_name_map.json   # 关卡 ID → 本地化名称表
 │       ├── weapon_damage_seed.json
-│       ├── META-INF/cake-tower-hud/  # 随 jar 分发的 CHANGELOG / RELEASE 文档
+│       ├── META-INF/cake-tower-hud/  # 随 jar 分发的 CHANGELOG / RELEASE / STATUS_TRANSLATIONS 文档
 │       └── assets/ctt-health-display/
 │           ├── icon.png
 │           ├── lang/             # zh_cn.json / en_us.json
@@ -146,6 +150,10 @@ Cake-Tower-HUD-Plus/
 | `PlayerStatsPayload` | S2C | 服务端推送的属性面板内容 |
 | `TeamHeartsPayload` | S2C | 全队四色心与最大生命摘要 |
 | `NpcHealthVisibilityPayload` | S2C | NPC 头顶血量是否可见 |
+| `EnemyBossBarsPayload` | S2C | 敌人是否为 Boss（决定顶部血条筛选） |
+| `ViewStatsModePayload` | S2C | 告知客户端是否允许/暂停自动 `trigger ViewStats` |
+
+所有 payload 的列表长度与文本长度在下发与解析时都会经过 `PayloadLimits` 校验。
 
 集成服务器单 JVM 下任意一端先注册即可，重复注册抛出的 `IllegalArgumentException` 会被吞掉；纯专用客户端 / 远端客户端必须在客户端侧完成注册。
 

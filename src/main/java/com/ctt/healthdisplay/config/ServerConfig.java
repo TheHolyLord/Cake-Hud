@@ -96,28 +96,10 @@ public class ServerConfig {
      */
     public boolean useRedHeartsTally = true;
 
-    // ===== v8.4.0 · 服务端属性 push（旁路 /trigger ViewStats） =====
-    /**
-     * 是否让服务端主动构造每个玩家的属性面板（{@link com.ctt.healthdisplay.server.ViewStatsBuilder}）
-     * 并通过 {@link com.ctt.healthdisplay.network.PlayerStatsPayload} 直接推给该玩家客户端，
-     * 让客户端完全跳过自发 {@code /trigger ViewStats} 命令。默认 {@code true}。
-     *
-     * <p>关掉的场景：服务端管理员调试，或想看客户端走老 chat 解析路径定位 bug。
-     * 关掉后客户端会自动 fallback 到 v8.3.x 的命令触发路径（{@code autoRefreshIntervalSeconds}
-     * 秒级别再次发命令），与客户端独装一致。
-     */
+    /** 启用服务端属性推送。在支持 ViewStats 的地图上，新版客户端的属性名称每 20 秒自动查询一次。 */
     public boolean serverPushStatsEnabled = true;
 
-    /**
-     * 服务端属性 push 的 tick 间隔。默认 20 tick = 1 Hz。
-     *
-     * <p>本字段 vs 客户端 {@code autoRefreshIntervalSeconds} 完全独立：
-     * 服务端走的是直接读 scoreboard 拼 Text，绕过 datapack 的
-     * {@code function view_stats.mcfunction}（后者每次执行 0.5–1.5 ms / 玩家），
-     * 哪怕 1 tick (50 ms) 也不影响 TPS。{@link com.ctt.healthdisplay.server.ViewStatsBuilder#build}
-     * 单次 ~25 µs / 玩家，4 人队 5 Hz 仅占 0.5 ms/s 服务端 CPU。
-     * <p>合理区间：5–60 tick (4 Hz–0.33 Hz)。低于 5 tick 没意义 —— 玩家面板感知不到 200 ms 与 50 ms 差异。
-     */
+    /** 旧版服务端属性推送间隔，默认 20 游戏刻。 */
     public int serverPushStatsIntervalTicks = 20;
 
     /**
@@ -322,7 +304,7 @@ public class ServerConfig {
     /**
      * 关卡黑名单：处于这些关时不采集任何 stats（伤害 / 击杀 / 承伤）。
      *
-     * <p>条目格式：{@code "stageType:stageNum"}，与 {@link com.ctt.healthdisplay.server.StageKey}
+     * <p>条目格式：{@code "stageType:stageNum"}，与 {@link com.ctt.healthdisplay.stats.StageKey}
      * 第 4/5 字段对齐：
      * <ul>
      *   <li>stageType ∈ {@code boss / mboss / dungeon / shop / ally / misc}</li>
@@ -464,28 +446,32 @@ public class ServerConfig {
     private static final Path LEGACY_CLIENT_CONFIG_PATH = FabricLoader.getInstance()
             .getConfigDir().resolve("ctt-health-display.json");
 
-    public void save() {
-        try (Writer writer = Files.newBufferedWriter(SERVER_CONFIG_PATH)) {
-            GSON.toJson(this, writer);
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+    private static final com.ctt.healthdisplay.storage.SafeFile FILE = new com.ctt.healthdisplay.storage.SafeFile(SERVER_CONFIG_PATH);
+
+    public boolean save() {
+        return FILE.save(path -> {
+            try (Writer writer = Files.newBufferedWriter(path)) {
+                GSON.toJson(this, writer);
+            }
+        });
     }
 
     public static void load() {
-        if (Files.exists(SERVER_CONFIG_PATH)) {
-            try (Reader reader = Files.newBufferedReader(SERVER_CONFIG_PATH)) {
-                ServerConfig loaded = GSON.fromJson(reader, ServerConfig.class);
-                if (loaded != null) {
-                    boolean migrated = loaded.migrate();
-                    loaded.normalize();
-                    INSTANCE = loaded;
-                    if (migrated) INSTANCE.save();
-                    return;
+        try {
+            ServerConfig loaded = FILE.load(path -> {
+                try (Reader reader = Files.newBufferedReader(path)) {
+                    return GSON.fromJson(reader, ServerConfig.class);
                 }
-            } catch (Exception e) {
-                INSTANCE = new ServerConfig();
+            });
+            if (loaded != null) {
+                boolean migrated = loaded.migrate();
+                loaded.normalize();
+                INSTANCE = loaded;
+                if (migrated) INSTANCE.save();
+                return;
             }
+        } catch (java.io.IOException ex) {
+            org.slf4j.LoggerFactory.getLogger(ServerConfig.class).warn(ex.getMessage(), ex);
             return;
         }
 

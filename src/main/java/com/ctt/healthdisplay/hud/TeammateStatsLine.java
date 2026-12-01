@@ -1,7 +1,7 @@
 package com.ctt.healthdisplay.hud;
 
 import com.ctt.healthdisplay.client.ClientStatsCache;
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 
 import java.util.UUID;
 

@@ -257,7 +257,7 @@ public final class AttackerProbe {
     //  入口 1：*DMG 管线（MeleeDMG / BulletDMG / ... / 9 种 + 地图其他扩展）
     //
     //  v6.3.2 · 参数语义变更：{@code newValue} 现在由 Mixin 通过
-    //  {@link ScoreDeltaTracker} 计算出来的"本次伤害增量 delta"，而非
+    //  计分板写入前后计算出的本次伤害增量，而非
     //  scoreboard 当前累计值。Mixin 保证只有 delta > 0 才调这里。
     //  本方法不再写入 PlayerDamageStats（那由 recordFromDamageShower 独占），
     //  只做归属 + 续归属缓存 + 聊天广播。
@@ -1012,7 +1012,6 @@ public final class AttackerProbe {
         VictimDamageSourceCache.gcTick(tick);
         VictimLastHitter.gcTick(tick);
         PlayerRecentAttributionLog.gcTick(tick);
-        ScoreDeltaTracker.gcTick(tick);
         VictimTypeCache.gcTick(tick);
         // v6.4.0 · 击杀归属链的缓存
         VictimLethalCandidate.gcTick(tick);

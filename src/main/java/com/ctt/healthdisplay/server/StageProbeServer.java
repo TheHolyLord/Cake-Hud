@@ -1,5 +1,6 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.StageKey;
 import com.ctt.healthdisplay.network.StagePayload;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.world.scores.ScoreAccess;

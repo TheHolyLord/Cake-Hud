@@ -2,6 +2,7 @@ package com.ctt.healthdisplay.config;
 
 import com.ctt.healthdisplay.CttHealthDisplay;
 import com.ctt.healthdisplay.client.StatRowIdentity;
+import com.ctt.healthdisplay.client.ViewStatsLabels;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -41,7 +42,9 @@ final class StatFilterScreen extends Screen {
                 String key = row.getKey();
                 String label = StatRowIdentity.label(row.getValue());
                 if (key.startsWith("hover:")) {
-                    String hover = StatRowIdentity.fallbackLabel(key).getString();
+                    Component hint = ViewStatsLabels.hoverLabel(row.getValue());
+                    if (hint == null) hint = StatRowIdentity.fallbackLabel(key);
+                    String hover = hint.getString();
                     if (!hover.equals(key.substring("hover:".length()))) label = hover;
                 }
                 String clipped = font.plainSubstrByWidth(label, Math.max(0, buttonWidth - 45));

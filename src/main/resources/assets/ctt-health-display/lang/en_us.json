@@ -95,11 +95,12 @@
   "ctt-health-display.config.value.mob_hp_mode.off": "\u00a7cOff",
 
   "ctt-health-display.config.option.shield_cooldown": "Shield cooldown bar: %s",
+  "ctt-health-display.config.option.hide_shield_when_ready": "Hide shield bar when ready: %s",
   "ctt-health-display.config.option.teammate_head_hp": "Teammate head HP: %s",
   "ctt-health-display.config.option.mob_head_hp": "Mob head HP: %s",
   "ctt-health-display.config.option.teammate_layout": "Teammate layout: %s",
   "ctt-health-display.config.option.refresh_interval_seconds": "Stats refresh interval: %s s",
-  "ctt-health-display.config.hint.refresh_interval_warning": "\u26A0 Short intervals spam /trigger ViewStats; server anti-cheat may kick you",
+  "ctt-health-display.config.hint.refresh_interval_warning": "In server-managed mode, stat names are checked every 20 seconds. Short client intervals may trigger a server kick.",
   "ctt-health-display.config.option.enemy_bar_length": "Enemy HP Bar Length: %s",
   "ctt-health-display.config.option.teammate_bar_length": "Teammate HP Bar Length: %s",
   "ctt-health-display.config.option.stats_columns": "Stats columns: %s",
@@ -108,7 +109,9 @@
   "ctt-health-display.config.option.lore_tooltip_position": "Item description: %s",
   "ctt-health-display.config.option.hide_personal_bossbar": "Hide personal bossbar: %s",
   "ctt-health-display.config.option.hide_team_bossbar": "Hide team bossbar: %s",
-  "ctt-health-display.config.option.hide_mob_bossbars": "Hide mob bossbars: %s",
+  "ctt-health-display.config.option.hide_mob_bossbars": "Hide enemy bossbars: %s",
+  "ctt-health-display.config.option.show_boss_bars_when_hidden": "Keep boss bars when hidden: %s",
+  "ctt-health-display.config.option.show_normal_mob_bars_when_hidden": "Keep regular enemy bars: %s",
 
   "ctt-health-display.config.option.broadcast_damage": "Chat broadcast · Damage: %s",
   "ctt-health-display.config.option.broadcast_kills": "Chat broadcast · Kills: %s",
@@ -168,5 +171,6 @@
   "ctt-health-display.config.server.info.suspect_victims": "\u00a78Suspect victims: %s",
 
   "ctt-health-display.command.reload.success": "Reloaded config/ctt-health-display.json (hide HUD on Berserk: %s)",
+  "ctt-health-display.command.reload.failed": "Could not read the config. The original file and current settings were preserved. Check the game log.",
   "ctt-health-display.command.reload.no_file": "\u00a77Config file not found; using defaults."
 }

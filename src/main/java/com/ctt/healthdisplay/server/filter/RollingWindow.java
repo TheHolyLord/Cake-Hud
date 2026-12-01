@@ -59,11 +59,11 @@ public final class RollingWindow {
         if (size == capacity) {
             int oldest = insertionOrder[insertHead];
             removeFromSorted(oldest);
-        } else {
-            size++;
+            size--;
         }
 
         insertIntoSorted(damage);
+        size++;
         insertionOrder[insertHead] = damage;
         insertHead = (insertHead + 1) % capacity;
     }
@@ -104,20 +104,18 @@ public final class RollingWindow {
     // =========================================================================
 
     private void insertIntoSorted(int value) {
-        // 在 sorted[0..size-1]（注意 size 已经在调用前 +1 或保持满容量）找插入点
-        int upperBound = (size == capacity) ? capacity - 1 : size - 1;
-        int idx = binarySearchInsertionPoint(value, upperBound);
-        // 把 [idx..upperBound-1] 整体往后挪一格腾出 idx 位
-        if (idx <= upperBound - 1) {
-            System.arraycopy(sorted, idx, sorted, idx + 1, upperBound - idx);
+        int idx = lowerBound(value);
+        if (idx < size) {
+            System.arraycopy(sorted, idx, sorted, idx + 1, size - idx);
         }
         sorted[idx] = value;
     }
 
     private void removeFromSorted(int value) {
-        // 在 sorted[0..size-1]（size 在调用前未递减；满容量时 size==capacity）二分找出第一个等于 value 的位置
-        int idx = binarySearchValue(value);
-        if (idx < 0) return; // 不应发生——insertionOrder 与 sorted 对齐
+        int idx = lowerBound(value);
+        if (idx == size || sorted[idx] != value) {
+            throw new IllegalStateException("Oldest sample missing from sorted window");
+        }
         // 把 [idx+1..size-1] 整体往前挪一格盖掉 idx
         if (idx < size - 1) {
             System.arraycopy(sorted, idx + 1, sorted, idx, size - 1 - idx);
@@ -125,9 +123,9 @@ public final class RollingWindow {
         sorted[size - 1] = 0;
     }
 
-    /** 在 sorted[0..upperBound] 找最左插入点（保持升序）。 */
-    private int binarySearchInsertionPoint(int value, int upperBound) {
-        int lo = 0, hi = upperBound + 1; // hi 是 exclusive 上界
+    /** 只在已填充的 [0, size) 内查找。 */
+    private int lowerBound(int value) {
+        int lo = 0, hi = size;
         while (lo < hi) {
             int mid = (lo + hi) >>> 1;
             if (sorted[mid] < value) lo = mid + 1;
@@ -136,20 +134,4 @@ public final class RollingWindow {
         return lo;
     }
 
-    /** 在 sorted[0..size-1] 找第一个 == value 的索引；找不到返回 -1。 */
-    private int binarySearchValue(int value) {
-        int lo = 0, hi = size - 1;
-        while (lo <= hi) {
-            int mid = (lo + hi) >>> 1;
-            int cur = sorted[mid];
-            if (cur < value) lo = mid + 1;
-            else if (cur > value) hi = mid - 1;
-            else {
-                // 命中，但可能有重复——往左探到第一个
-                while (mid > 0 && sorted[mid - 1] == value) mid--;
-                return mid;
-            }
-        }
-        return -1;
-    }
 }

@@ -1,5 +1,8 @@
 package com.ctt.healthdisplay.health;
 
+import com.ctt.healthdisplay.client.ViewStatsLabels;
+import com.ctt.healthdisplay.network.ViewStatsModePayload;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
@@ -17,8 +20,15 @@ import java.util.regex.Pattern;
 public class StatsData {
 
     private final List<Component> lines = new ArrayList<>();
+    private final List<Component> pendingLines = new ArrayList<>();
+    private final ViewStatsLabels mapLabels = new ViewStatsLabels();
+    private List<Component> liveLines = List.of();
+    private boolean hasLiveSnapshot;
+    private boolean serverViewStats;
     private boolean capturing = false;
-    private boolean hideCapture = false;
+    private boolean snowballCapture;
+    private boolean hideCapture;
+    private long autoQueryTime;
     private boolean hasData = false;
     private boolean everReceived = false;
     private boolean gameNotStarted = false;
@@ -52,7 +62,43 @@ public class StatsData {
     private static final String BERSERK_ZH_PLAIN = "\u7656\u72c2";
 
     public void markAutoTriggered() {
-        hideCapture = true;
+        autoQueryTime = System.currentTimeMillis();
+    }
+
+    public void handleViewStatsAction(byte action) {
+        switch (action) {
+            case ViewStatsModePayload.ENABLE -> serverViewStats = true;
+            case ViewStatsModePayload.AUTOMATIC_QUERY -> markAutoTriggered();
+            case ViewStatsModePayload.BEGIN_SNOWBALL_QUERY -> beginCapture(true, true, System.currentTimeMillis());
+            case ViewStatsModePayload.FINISH_SNOWBALL_QUERY -> {
+                if (isCapturing() && snowballCapture) finishCapture(System.currentTimeMillis());
+            }
+        }
+    }
+
+    public boolean usesServerViewStats() { return serverViewStats; }
+
+    public void reset() {
+        publishLiveSnapshot(0, 0, 0, 0, 0, List.of());
+        endCapture();
+        mapLabels.clear();
+        liveLines = List.of();
+        hasLiveSnapshot = false;
+        serverViewStats = false;
+        everReceived = false;
+        gameNotStarted = false;
+        autoQueryTime = 0;
+        hideCapture = false;
+    }
+
+    private static boolean hasKey(Component text, String key) {
+        if (text.getContents() instanceof TranslatableContents translated && key.equals(translated.getKey())) {
+            return true;
+        }
+        for (Component sibling : text.getSiblings()) {
+            if (hasKey(sibling, key)) return true;
+        }
+        return false;
     }
 
     /**
@@ -62,69 +108,96 @@ public class StatsData {
         if (overlay) return false;
         String raw = message.getString();
 
-        if (capturing && System.currentTimeMillis() - captureStartTime > CAPTURE_TIMEOUT_MS) {
-            capturing = false;
-            hasData = !lines.isEmpty();
-            if (hasData) everReceived = true;
+        long now = System.currentTimeMillis();
+        boolean automatic = autoQueryTime != 0 && now - autoQueryTime <= CAPTURE_TIMEOUT_MS;
+        isCapturing(); // 丢弃超时的半份结果。
+
+        if (!serverViewStats && !hasLiveSnapshot
+                && (raw.contains("无法触发") || raw.contains("cannot trigger") || raw.contains("Can't trigger"))) {
+            publishLiveSnapshot(0, 0, 0, 0, 0, List.of());
+            endCapture();
+            autoQueryTime = 0;
+            return automatic;
         }
 
-        if (raw.contains("\u65e0\u6cd5\u89e6\u53d1") || raw.contains("cannot trigger") || raw.contains("Can't trigger")) {
-            gameNotStarted = true;
-            hasData = false;
-            lines.clear();
-            capturing = false;
-            // 游戏未开始：清掉残留心数据，避免 HealthData 用旧值显示出幻觉 HP 条。
-            redHearts = 0;
-            soulHearts = 0;
-            blackHearts = 0;
-            blueHearts = 0;
-            hasHeartData = false;
-            crackedHeartsScore = 0;
-            lastCaptureCompleteTimeMs = 0;
-            return hideCapture;
+        if ((raw.contains("已触发") || raw.contains("Triggered")) && raw.contains("ViewStats")) {
+            return automatic;
         }
 
-        if ((raw.contains("\u5df2\u89e6\u53d1") || raw.contains("Triggered")) && raw.contains("ViewStats")) {
-            return hideCapture;
-        }
-
-        if (raw.contains("Your Stats") || raw.contains("\u7edf\u8ba1\u4fe1\u606f")) {
-            capturing = true;
-            captureStartTime = System.currentTimeMillis();
-            lines.clear();
-            hasData = false;
-            gameNotStarted = false;
-            redHearts = 0;
-            soulHearts = 0;
-            blackHearts = 0;
-            blueHearts = 0;
-            crackedHeartsScore = 0;
+        if (hasKey(message, "Misc_View_Stats_1") || raw.contains("Your Stats") || raw.contains("统计信息")) {
+            beginCapture(automatic, false, now);
             return hideCapture;
         }
 
         if (!capturing) return false;
+        if (snowballCapture) {
+            boolean statLine = message.visit((style, text) -> {
+                if (style.getHoverEvent() instanceof HoverEvent.ShowText hint
+                        && hint.value().getContents() instanceof TranslatableContents translation) {
+                    return Optional.of(translation.getKey().startsWith(
+                            "Gamemodes_Cake_Team_Tower_Function_Gamemodes_Snowball_Civilization_Sc__"));
+                }
+                return Optional.<Boolean>empty();
+            }, Style.EMPTY).orElse(false);
+            if (statLine && pendingLines.size() < 256) pendingLines.add(message);
+            return statLine;
+        }
 
-        if (raw.contains("Hover over") || raw.contains("\u505c\u7559") || raw.contains("\u67e5\u770b\u5b8c\u6574")) {
+        if (hasKey(message, "Misc_View_Stats_2") || raw.contains("Hover over") || raw.contains("查看完整")) {
             return hideCapture;
         }
 
-        if (raw.contains("Game time") || raw.contains("\u6e38\u620f\u65f6\u95f4")) {
-            capturing = false;
-            hasData = true;
-            everReceived = true;
-            hasHeartData = (redHearts > 0 || soulHearts > 0 || blackHearts > 0 || blueHearts > 0);
-            lastCaptureCompleteTimeMs = System.currentTimeMillis();
-            boolean h = hideCapture;
-            hideCapture = false;
-            return h;
+        if (hasKey(message, "Misc_View_Stats_78") || raw.contains("Game time") || raw.contains("游戏时间")) {
+            boolean hide = hideCapture;
+            finishCapture(now);
+            return hide;
         }
 
-        if (!raw.isBlank()) {
-            lines.add(message.copy());
-            tryParseHeartLine(message);
-            tryParseCrackedLine(message);
-        }
+        if (!raw.isBlank() && pendingLines.size() < 256) pendingLines.add(message);
         return hideCapture;
+    }
+
+    private void beginCapture(boolean hide, boolean snowball, long now) {
+        capturing = true;
+        snowballCapture = snowball;
+        captureStartTime = now;
+        pendingLines.clear();
+        hideCapture = hide;
+        autoQueryTime = 0;
+    }
+
+    private void finishCapture(long now) {
+        if (serverViewStats) mapLabels.update(pendingLines);
+        if (hasLiveSnapshot) {
+            if (serverViewStats) refreshLiveLines();
+            endCapture();
+            return;
+        }
+        lines.clear();
+        redHearts = soulHearts = blackHearts = blueHearts = crackedHeartsScore = 0;
+        for (Component row : pendingLines) {
+            lines.add(serverViewStats ? row : StatStatus.normalize(row));
+            tryParseHeartLine(row);
+            tryParseCrackedLine(row);
+        }
+        endCapture();
+        gameNotStarted = false;
+        hasData = !lines.isEmpty();
+        everReceived |= hasData;
+        hasHeartData = redHearts > 0 || soulHearts > 0 || blackHearts > 0 || blueHearts > 0;
+        lastCaptureCompleteTimeMs = now;
+    }
+
+    private void endCapture() {
+        pendingLines.clear();
+        capturing = false;
+        snowballCapture = false;
+        hideCapture = false;
+    }
+
+    private void refreshLiveLines() {
+        lines.clear();
+        for (Component row : liveLines) lines.add(serverViewStats ? mapLabels.apply(row) : row);
     }
 
     private void tryParseHeartLine(Component message) {
@@ -132,7 +205,12 @@ public class StatsData {
         Matcher m = HEART_LINE_PATTERN.matcher(raw);
         if (!m.matches()) return;
 
-        int value = Integer.parseInt(m.group(1));
+        int value;
+        try {
+            value = Integer.parseInt(m.group(1));
+        } catch (NumberFormatException ignored) {
+            return;
+        }
 
         final TextColor[] foundColor = {null};
         message.visit((style, text) -> {
@@ -193,7 +271,14 @@ public class StatsData {
     }
 
     public boolean hasData() { return hasData; }
-    public boolean isCapturing() { return capturing; }
+    public boolean isCapturing() {
+        if (capturing && System.currentTimeMillis() - captureStartTime > CAPTURE_TIMEOUT_MS) {
+            capturing = false;
+            pendingLines.clear();
+            hideCapture = false;
+        }
+        return capturing;
+    }
     public boolean hasEverReceived() { return everReceived; }
     public boolean isGameNotStarted() { return gameNotStarted; }
 
@@ -225,7 +310,8 @@ public class StatsData {
     private static boolean lineContainsBerserk(Component text) {
         if (text == null) return false;
         if (text.getContents() instanceof TranslatableContents ttc
-                && BERSERK_TRANSLATE_KEY.equals(ttc.getKey())) {
+                && (StatStatus.fromKey(ttc.getKey()) == StatStatus.BERSERK
+                    || ttc.getKey().equals("ctt-health-display.stat.status_override.Berserk"))) {
             return true;
         }
         AtomicBoolean hit = new AtomicBoolean(false);
@@ -252,10 +338,8 @@ public class StatsData {
      * v8.4.0 · 服务端 {@code PlayerStatsPushBroadcaster} 推送入口。
      *
      * <p>把服务端构造好的 {@link com.ctt.healthdisplay.network.PlayerStatsPayload} 字段直接
-     * 灌入本地 fields，<b>完全旁路</b>聊天消息 chat capture 路径
-     * （{@link #processMessage}）。客户端只要装了本 mod，服务端也装了本 mod，
-     * 主 HUD 属性面板 + 主血条四色心叠加完全由本入口驱动，
-     * {@code /trigger ViewStats} 命令不再被客户端自动触发。
+     * 更新面板数值和四色心。地图支持 {@code /trigger ViewStats} 时，
+     * 聊天查询仅补充属性名称，进行中的查询不受推送影响。
      *
      * <h2>语义对齐</h2>
      * <ul>
@@ -267,7 +351,6 @@ public class StatsData {
      *   <li>{@code lastCaptureCompleteTimeMs} = 当前挂钟，让"癫狂 fallback"
      *       （{@link com.ctt.healthdisplay.health.HealthData#hasStatsFallback}）
      *       继续工作 —— 服务端推 = 一次成功的 ViewStats capture。</li>
-     *   <li>{@code capturing} 强制清成 false：服务端路径不存在"等下一行"的状态。</li>
      * </ul>
      *
      * <h2>线程</h2>
@@ -276,43 +359,25 @@ public class StatsData {
     public void applyServerSnapshot(int red, int soul, int black, int blue,
                                     int cracked, int pink,
                                     java.util.List<Component> serverLines) {
-        // 服务端 builder 返回 lines.isEmpty() 表示"非 CTT 地图 / 玩家未在世界" —— 等同于
-        // chat 路径的 gameNotStarted。和 chat 一致地把心数清零，避免残留旧值。
-        if (serverLines == null || serverLines.isEmpty()) {
-            lines.clear();
-            hasData = false;
-            capturing = false;
-            gameNotStarted = true;
-            redHearts = 0;
-            soulHearts = 0;
-            blackHearts = 0;
-            blueHearts = 0;
-            hasHeartData = false;
-            crackedHeartsScore = 0;
-            lastCaptureCompleteTimeMs = 0;
-            return;
-        }
+        hasLiveSnapshot = true;
+        publishLiveSnapshot(red, soul, black, blue, cracked, serverLines);
+    }
 
-        lines.clear();
-        crackedHeartsScore = 0;
-        for (Component t : serverLines) {
-            if (t != null) {
-                lines.add(t);
-                tryParseCrackedLine(t);
-            }
-        }
-        redHearts = red;
-        soulHearts = soul;
-        blackHearts = black;
-        blueHearts = blue;
-        // 服务端包头中的 cracked 是 CrackedHearts 原始分数；pink 字段仅为旧协议兼容，忽略。
-        // 即使分数变成 0，也必须覆盖旧值，避免粉心残留。
-        crackedHeartsScore = cracked;
-        hasHeartData = (red > 0 || soul > 0 || black > 0 || blue > 0);
-        hasData = true;
-        everReceived = true;
-        capturing = false;
-        gameNotStarted = false;
-        lastCaptureCompleteTimeMs = System.currentTimeMillis();
+    private void publishLiveSnapshot(int red, int soul, int black, int blue, int cracked,
+                                     List<Component> serverLines) {
+        liveLines = serverLines == null ? List.of() : serverLines.stream()
+                .filter(java.util.Objects::nonNull).map(StatStatus::normalize).toList();
+        refreshLiveLines();
+        hasData = !lines.isEmpty();
+        everReceived |= hasData;
+        redHearts = hasData ? red : 0;
+        soulHearts = hasData ? soul : 0;
+        blackHearts = hasData ? black : 0;
+        blueHearts = hasData ? blue : 0;
+        // cracked 为带符号的原始分数，旧协议的 pink 字段无需参与计算。
+        crackedHeartsScore = hasData ? cracked : 0;
+        hasHeartData = redHearts > 0 || soulHearts > 0 || blackHearts > 0 || blueHearts > 0;
+        gameNotStarted = !hasData;
+        lastCaptureCompleteTimeMs = hasData ? System.currentTimeMillis() : 0;
     }
 }

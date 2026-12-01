@@ -1,6 +1,6 @@
 package com.ctt.healthdisplay.client;
 
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.loader.api.FabricLoader;
@@ -151,36 +151,58 @@ public final class CdpPersistence {
     //  IO
     // =========================================================================
 
-    /** 写盘。任何异常都被吞掉打 WARN（持久化失败不能影响游戏）。 */
+    private static final com.ctt.healthdisplay.storage.SafeFile FILE = new com.ctt.healthdisplay.storage.SafeFile(PATH);
+
+    private static final com.ctt.healthdisplay.storage.LatestSaveWriter WRITER =
+            new com.ctt.healthdisplay.storage.LatestSaveWriter("ctt-client-stats-io");
+    private static volatile long saveGeneration;
+    private static boolean stopped;
+
     public static void save(Snapshot snap) {
-        if (snap == null) return;
-        try (Writer w = Files.newBufferedWriter(PATH)) {
-            GSON.toJson(snap, w);
-        } catch (Exception e) {
-            LOGGER.warn("[CDP] save failed: {}", e.toString());
-        }
+        if (snap == null || stopped) return;
+        long generation = saveGeneration;
+        WRITER.submit(() -> {
+            synchronized (FILE) {
+                if (generation != saveGeneration) return;
+                FILE.save(path -> {
+                    try (Writer writer = Files.newBufferedWriter(path)) {
+                        GSON.toJson(snap, writer);
+                    }
+                });
+            }
+        });
     }
 
-    /**
-     * 读盘。文件缺失返回 {@link Snapshot#empty}；解析失败也返回 empty 并打 WARN
-     * （视作"首次启动"，避免坏文件持续阻塞所有保存路径）。
-     */
+    public static void finish(Snapshot snap) {
+        save(snap);
+        stopped = true;
+        if (!WRITER.close()) LOGGER.warn("客户端统计保存未能在游戏退出前完成");
+    }
+
+    /** 读失败时使用空快照并保护原文件。 */
     public static Snapshot load() {
-        if (!Files.exists(PATH)) return Snapshot.empty();
-        try (Reader r = Files.newBufferedReader(PATH)) {
-            Snapshot s = GSON.fromJson(r, Snapshot.class);
-            if (s == null) return Snapshot.empty();
-            if (s.schemaVersion <= 0) s.schemaVersion = 1;
-            if (s.stageHistory == null) s.stageHistory = new ArrayList<>();
-            return s;
-        } catch (Exception e) {
-            LOGGER.warn("[CDP] load failed (file present but parse error): {}", e.toString());
+        try {
+            Snapshot snapshot = FILE.load(path -> {
+                try (Reader reader = Files.newBufferedReader(path)) {
+                    Snapshot loaded = GSON.fromJson(reader, Snapshot.class);
+                    if (loaded == null) return null;
+                    if (loaded.schemaVersion <= 0) loaded.schemaVersion = 1;
+                    if (loaded.stageHistory == null) loaded.stageHistory = new ArrayList<>();
+                    return loaded;
+                }
+            });
+            return snapshot == null ? Snapshot.empty() : snapshot;
+        } catch (IOException ex) {
+            LOGGER.warn(ex.getMessage(), ex);
             return Snapshot.empty();
         }
     }
 
     /** 删盘。给 K 表 [清空] 按钮用。{@link IOException} 上抛由调用方处理。 */
     public static void deleteFile() throws IOException {
-        Files.deleteIfExists(PATH);
+        synchronized (FILE) {
+            ++saveGeneration;
+            FILE.delete();
+        }
     }
 }

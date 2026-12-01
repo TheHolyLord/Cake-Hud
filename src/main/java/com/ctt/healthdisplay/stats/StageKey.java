@@ -1,4 +1,4 @@
-package com.ctt.healthdisplay.server;
+package com.ctt.healthdisplay.stats;
 
 import net.minecraft.nbt.CompoundTag;
 

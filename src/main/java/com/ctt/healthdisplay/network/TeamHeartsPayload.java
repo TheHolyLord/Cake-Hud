@@ -144,18 +144,11 @@ public record TeamHeartsPayload(
     }
 
     private static void writeShortString(FriendlyByteBuf buf, String s) {
-        if (s == null) s = "";
-        byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        buf.writeVarInt(b.length);
-        buf.writeBytes(b);
+        PayloadLimits.writeString(buf, s, MAX_NAME_LEN);
     }
 
     private static String readShortString(FriendlyByteBuf buf) {
-        int len = buf.readVarInt();
-        if (len <= 0) return "";
-        byte[] b = new byte[len];
-        buf.readBytes(b);
-        return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+        return PayloadLimits.readString(buf, MAX_NAME_LEN);
     }
 
     @Override

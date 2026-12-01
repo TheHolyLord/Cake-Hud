@@ -1,5 +1,7 @@
 package com.ctt.healthdisplay.server;
 
+import com.ctt.healthdisplay.stats.StageKey;
+import com.ctt.healthdisplay.stats.KillSnapshot;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.ListTag;
@@ -70,31 +72,6 @@ public final class PlayerKillStats {
             synchronized (layerLock) { return layerCounts.clone(); }
         }
     }
-
-    /** 渲染 / 外部读取用的单玩家快照行。 */
-    public record PlayerRow(
-            UUID uuid,
-            String name,
-            int kills,
-            int bossKills,
-            int assists,
-            long lastKillTick,
-            int[] layerCounts
-    ) {}
-
-    /** 整体快照。 */
-    public record Snapshot(
-            boolean live,
-            boolean frozen,
-            long startTick,
-            long startMs,
-            long durationMs,
-            List<PlayerRow> players,
-            int totalKills,
-            int totalBossKills,
-            int totalAssists,
-            int unattributedKills
-    ) {}
 
     private static final Map<UUID, Entry> entries = new ConcurrentHashMap<>();
     private static final AtomicInteger unattributedKills = new AtomicInteger();
@@ -234,29 +211,29 @@ public final class PlayerKillStats {
     //  读取路径（渲染端）
     // =========================================================================
 
-    public static Snapshot snapshot() {
-        List<PlayerRow> rows = new ArrayList<>(entries.size());
+    public static KillSnapshot snapshot() {
+        List<KillSnapshot.Row> rows = new ArrayList<>(entries.size());
         int totalKills = 0, totalBossKills = 0, totalAssists = 0;
 
         for (Entry e : entries.values()) {
             int k = e.kills.get();
             int bk = e.bossKills.get();
             int a = e.assists.get();
-            rows.add(new PlayerRow(e.uuid, e.name, k, bk, a, e.lastKillTick.get(), e.snapshotLayers()));
+            rows.add(new KillSnapshot.Row(e.uuid, e.name, k, bk, a, e.lastKillTick.get(), e.snapshotLayers()));
             totalKills += k;
             totalBossKills += bk;
             totalAssists += a;
         }
 
         // 默认按 kills 降序，次排序 assists
-        rows.sort(Comparator.comparingInt(PlayerRow::kills)
-                .thenComparingInt(PlayerRow::assists).reversed());
+        rows.sort(Comparator.comparingInt(KillSnapshot.Row::kills)
+                .thenComparingInt(KillSnapshot.Row::assists).reversed());
 
         long now = System.currentTimeMillis();
         long startedAt = startMs.get();
         long dur = startedAt > 0 ? (now - startedAt) : 0;
 
-        return new Snapshot(
+        return new KillSnapshot(
                 live.get(), frozen.get(),
                 startTick.get(), startedAt, dur,
                 Collections.unmodifiableList(rows),
@@ -283,32 +260,32 @@ public final class PlayerKillStats {
      * <p>仅含该 {@link StageKey} 内累计的击杀 / 助攻；{@code unattributedKills}
      * 不分桶，切片视图里恒为 0。
      */
-    public static Snapshot snapshotOf(StageKey stageKey) {
+    public static KillSnapshot snapshotOf(StageKey stageKey) {
         StageState bucket = stageKey == null ? null : stageBuckets.get(stageKey);
         long now = System.currentTimeMillis();
         long startedAt = startMs.get();
         long dur = startedAt > 0 ? (now - startedAt) : 0;
         if (bucket == null) {
-            return new Snapshot(
+            return new KillSnapshot(
                     live.get(), frozen.get(),
                     startTick.get(), startedAt, dur,
                     Collections.emptyList(), 0, 0, 0, 0
             );
         }
-        List<PlayerRow> rows = new ArrayList<>(bucket.entries.size());
+        List<KillSnapshot.Row> rows = new ArrayList<>(bucket.entries.size());
         int totalKills = 0, totalBossKills = 0, totalAssists = 0;
         for (Entry e : bucket.entries.values()) {
             int k = e.kills.get();
             int bk = e.bossKills.get();
             int a = e.assists.get();
-            rows.add(new PlayerRow(e.uuid, e.name, k, bk, a, e.lastKillTick.get(), e.snapshotLayers()));
+            rows.add(new KillSnapshot.Row(e.uuid, e.name, k, bk, a, e.lastKillTick.get(), e.snapshotLayers()));
             totalKills += k;
             totalBossKills += bk;
             totalAssists += a;
         }
-        rows.sort(Comparator.comparingInt(PlayerRow::kills)
-                .thenComparingInt(PlayerRow::assists).reversed());
-        return new Snapshot(
+        rows.sort(Comparator.comparingInt(KillSnapshot.Row::kills)
+                .thenComparingInt(KillSnapshot.Row::assists).reversed());
+        return new KillSnapshot(
                 live.get(), frozen.get(),
                 startTick.get(), startedAt, dur,
                 Collections.unmodifiableList(rows),

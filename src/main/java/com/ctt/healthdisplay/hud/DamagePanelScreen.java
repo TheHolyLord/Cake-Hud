@@ -1,7 +1,7 @@
 package com.ctt.healthdisplay.hud;
 
+import com.ctt.healthdisplay.stats.DamageSnapshot;
 import com.ctt.healthdisplay.config.ModConfig;
-import com.ctt.healthdisplay.server.PlayerDamageStats;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -32,7 +32,7 @@ public final class DamagePanelScreen extends Screen {
         super.extractRenderState(ctx, mouseX, mouseY, delta);
 
         // v6.6.0 · M1 · 切片：根据 ModConfig.damagePanelStageScope 取 session 总或当前关
-        PlayerDamageStats.Snapshot snap = DamagePanelRenderer.currentScopedSnapshot();
+        DamageSnapshot snap = DamagePanelRenderer.currentScopedSnapshot();
 
         // 拖拽中：实时更新 ModConfig 坐标百分比（松手时 mouseReleased 保存）
         if (dragging) {

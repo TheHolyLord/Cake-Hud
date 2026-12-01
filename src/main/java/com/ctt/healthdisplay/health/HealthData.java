@@ -84,9 +84,24 @@ public class HealthData {
 
     private static volatile Map<String, TeammateData> teammateMap = Collections.emptyMap();
     private static volatile Set<UUID> hiddenBarUUIDs = Collections.emptySet();
+    private static Map<UUID, Boolean> enemyBossBarTypes = Map.of();
+
+    public static void setEnemyBossBarTypes(Map<UUID, Boolean> types) {
+        enemyBossBarTypes = types;
+    }
     private static volatile Map<java.util.UUID, MobHealthData> mobHealthMap = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static volatile List<MobBossBarEntry> activeMobBars = Collections.emptyList();
+
+    public void resetWorld() {
+        teammates.clear();
+        teammateMap = Map.of();
+        hiddenBarUUIDs = Set.of();
+        enemyBossBarTypes = Map.of();
+        mobHealthMap.clear();
+        activeMobBars = List.of();
+        resetCoinData();
+    }
 
     public static Map<String, TeammateData> getTeammateMap() {
         return teammateMap;
@@ -122,6 +137,7 @@ public class HealthData {
     private static final float LERP_SPEED = 0.18f;
     // stats 心数据 fallback 的有效期：超过该时长未成功 capture 过 ViewStats 就不再信任，避免旧数据误显示。
     private static final long STATS_FALLBACK_TTL_MS = 30_000;
+    private static final long SERVER_VIEW_STATS_FALLBACK_TTL_MS = 65_000;
 
     private static final Pattern HP_PATTERN = Pattern.compile("\\((?:HP|生命值|Health)\\s*(-?\\d+)/(-?\\d+)\\)");
     private static final Pattern LIVES_PATTERN = Pattern.compile("\\((?:Lives|生命数|生命效)\\s*(-?\\d+)\\)");
@@ -254,7 +270,8 @@ public class HealthData {
                 && statsDataRef.hasHeartData()
                 && !statsDataRef.isGameNotStarted()
                 && statsDataRef.getLastCaptureCompleteTimeMs() > 0
-                && (System.currentTimeMillis() - statsDataRef.getLastCaptureCompleteTimeMs()) < STATS_FALLBACK_TTL_MS) {
+                && (System.currentTimeMillis() - statsDataRef.getLastCaptureCompleteTimeMs())
+                        < (statsDataRef.usesServerViewStats() ? SERVER_VIEW_STATS_FALLBACK_TTL_MS : STATS_FALLBACK_TTL_MS)) {
             int red = statsDataRef.getRedHearts();
             if (red > 0) {
                 int soul = statsDataRef.getSoulHearts();
@@ -299,6 +316,8 @@ public class HealthData {
         //   bossbar 不可见的帧自动保持上一次解析出的值（sticky），闪烁消失。
         // 大厅 / 切场景的强制清零由 update() 里的 StatsData.isGameNotStarted() 守卫负责。
 
+        hiddenBarUUIDs = Collections.emptySet();
+        activeMobBars = Collections.emptyList();
         if (client.gui.hud == null) return;
 
         try {
@@ -319,8 +338,14 @@ public class HealthData {
             for (Map.Entry<UUID, BossEvent> entry : bossBars.entrySet()) {
                 BossEvent bar = entry.getValue();
                 String barText = bar.getName().getString();
+                Boolean boss = enemyBossBarTypes.get(entry.getKey());
+                if (boss == null && (bar.shouldPlayBossMusic() || isKnownBossName(bar.getName()))) boss = true;
+                if (boss != null && cfg.hideMobBars
+                        && !(boss ? cfg.showBossBarsWhenHidden : cfg.showNormalMobBarsWhenHidden)) {
+                    toHide.add(entry.getKey());
+                }
 
-                if (barText.contains(playerName)) {
+                if (boss == null && barText.contains(playerName)) {
                     if (HP_PATTERN.matcher(barText).find()) {
                         personalBar = bar;
                         hasPersonalBossBar = true;
@@ -341,9 +366,11 @@ public class HealthData {
                         int[] mobHearts = deriveHeartsFromBar(bar, mobHP, mobMaxHP);
                         mobBars.add(new MobBossBarEntry(mobName, mobSuffix, mobHP, mobMaxHP,
                                 mobHearts[0], mobHearts[1]));
-                        if (cfg.hideMobBars) toHide.add(entry.getKey());
+                        if (boss == null && cfg.hideMobBars && !cfg.showNormalMobBarsWhenHidden) {
+                            toHide.add(entry.getKey());
+                        }
                     }
-                } else if (teamBar == null && TEAM_PLAYER_PATTERN.matcher(barText).find()) {
+                } else if (boss == null && teamBar == null && TEAM_PLAYER_PATTERN.matcher(barText).find()) {
                     teamBar = bar;
                     hasTeamBossBar = true;
                     if (cfg.hideTeamBar) toHide.add(entry.getKey());
@@ -367,6 +394,18 @@ public class HealthData {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private static boolean isKnownBossName(Component text) {
+        if (text.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents translated) {
+            String key = translated.getKey();
+            if (key.equals("Floors_Boss18_Magum_118") || key.equals("entity.minecraft.wither")
+                    || key.equals("entity.minecraft.ender_dragon")) return true;
+        }
+        for (Component sibling : text.getSiblings()) {
+            if (isKnownBossName(sibling)) return true;
+        }
+        return false;
     }
 
     private void parsePersonalBar(BossEvent bar) {

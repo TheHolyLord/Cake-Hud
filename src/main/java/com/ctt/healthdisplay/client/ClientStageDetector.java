@@ -3,7 +3,7 @@ package com.ctt.healthdisplay.client;
 import com.ctt.healthdisplay.config.ModConfig;
 import com.ctt.healthdisplay.hud.ClientStageLocation;
 import com.ctt.healthdisplay.hud.StageLocation;
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;

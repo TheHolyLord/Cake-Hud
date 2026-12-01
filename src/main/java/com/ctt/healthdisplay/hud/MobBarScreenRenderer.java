@@ -16,7 +16,6 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.gizmos.TextGizmo;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -114,9 +113,6 @@ public final class MobBarScreenRenderer {
 
     /** 旧版像素坐标系 → 世界单位 换算系数（与 TeammateWorldRenderer.S 一致）。 */
     private static final double S = 0.025;
-    /** billboard 文字：每"旧像素"的世界尺寸（与旧 Gizmo 版同一公式，保证手感一致）。 */
-    private static final double TEXT_WORLD_PER_PX = TextGizmo.Style.DEFAULT_SCALE / 16.0;
-
     private static final double BAR_TOP = 6.0;    // 血条顶边（旧像素系，向下为正）
     private static final double BAR_H = 5.0;      // 血条高度
     /** 整组 UI 与实体头顶之间的世界距离：普通怪 0.45 格（用户拍板"改回 0.45"）。 */
@@ -150,7 +146,6 @@ public final class MobBarScreenRenderer {
 
     /** 单个怪物的投影结果，收集后按"远的先画"排序。 */
     private static final class Placement {
-        Entity entity;
         MobHealthData data;
         UUID dataUuid;   // 显示数据来源实体；PsyClone 时指向带 Boss 标签的 Psy
         double gx, gy;   // 锚点屏幕坐标（GUI 像素）
@@ -158,6 +153,13 @@ public final class MobBarScreenRenderer {
     }
 
     private static final List<Placement> BUF = new ArrayList<>();
+    private static final HeadBarVisibilityCache VISIBILITY = new HeadBarVisibilityCache();
+    private static final Matrix4f VIEW_PROJECTION = new Matrix4f();
+    private static final Vector4f PROJECTION_POINT = new Vector4f();
+    private static final double[] PROJECTED = new double[2];
+    private static final double[] CORNER_PROJECTED = new double[2];
+    private static final int ARMOR_PER_ROW = 4;
+    private static final int[] ARMOR_WIDTHS = new int[ARMOR_PER_ROW];
 
     private static final class ResolvedData {
         final MobHealthData data;
@@ -188,7 +190,7 @@ public final class MobBarScreenRenderer {
         Camera camera = mc.gameRenderer.mainCamera();
         // v8.5.7：用与实体渲染逐位一致的"投影 × bobHurt × bobView × 视图旋转"矩阵——
         // 屏幕晃动（行走 bob / 受伤倾斜）发生时血条与怪物模型同摆同停，钉死在头顶。
-        Matrix4f viewProj = bobbedViewProjection(mc, new Matrix4f());
+        Matrix4f viewProj = bobbedViewProjection(mc, VIEW_PROJECTION);
         // 相机右向量：恒水平、恒垂直视线。沿它偏移 1 格测"每格像素数"，
         // 结果只与距离有关，抬头低头（俯仰）完全不影响缩放（v8.5.6 修"变大变小"）。
         Vector3fc left = camera.leftVector();
@@ -217,34 +219,24 @@ public final class MobBarScreenRenderer {
             double headGap = psy ? HEAD_GAP_PSY : HEAD_GAP;
             Vec3 anchor = entity.getPosition(partialTick).add(0, entity.getBbHeight() + headGap, 0);
 
-            // v8.5.8 显示门槛（正常 / 受伤期同一套规则，用户拍板）：屏幕上必须看到这个
-            // 敌人且视线无方块遮挡；>10 格还要看全碰撞箱。实体模型挡在中间不算遮挡
-            // （"血条不能被实体模型挡住"）；显示出来的血条画在 HUD 最顶层压不住。
-            if (!isEnemyVisible(mc, camPos, viewProj, entity, partialTick, guiW, guiH, anchor)) {
-                continue;
-            }
+            if (!project(viewProj, camPos, anchor, guiW, guiH, PROJECTED, PROJECTION_POINT)) continue;
+            double gx = PROJECTED[0];
+            double gy = PROJECTED[1];
+            if (gx < -margin || gx > guiW + margin || gy < -margin || gy > guiH + margin) continue;
+            // 每格像素数：沿相机右向量再投影 1 格，两点屏幕 x 差即缩放（俯仰无关）。
+            double ppu = pixelsPerBlock(viewProj, camPos, anchor, right, guiW, guiH, gx, PROJECTED, PROJECTION_POINT);
+            if (!(BAR_H * S * ppu >= 0.75)) continue;
+            if (!isEnemyVisible(mc, camPos, viewProj, entity, partialTick, guiW, guiH, anchor)) continue;
 
-            // 护甲数据跟随实际来源实体；PsyClone 时来源是带 Boss 标签的 Psy。
-            MobArmorCollector.collect(resolved.dataUuid, data.suffixText);
-
-            double[] pt = new double[2];
-            if (!project(viewProj, camPos, anchor, guiW, guiH, pt)) continue;
-            // 每格像素数：沿相机右向量再投影 1 格，两点屏幕 x 差即缩放（俯仰无关）
-            double[] ptR = new double[2];
-            if (!project(viewProj, camPos, anchor.add(right), guiW, guiH, ptR)) continue;
-            double ppu = ptR[0] - pt[0];
-            if (!(ppu > 0.0)) continue;
-            if (pt[0] < -margin || pt[0] > guiW + margin || pt[1] < -margin || pt[1] > guiH + margin) continue;
-
+            if (cfg.showEnemyArmor) MobArmorCollector.collect(resolved.dataUuid, data.suffixText);
             Placement p = new Placement();
-            p.entity = entity;
             p.data = data;
             p.dataUuid = resolved.dataUuid;
-            p.gx = pt[0];
+            p.gx = gx;
             // 仅平移绘制位置，原锚点仍用于遮挡检测和缩放。
             boolean keepHeight = psy || entity.entityTags().contains("Psy")
                     || "鸟叔".equals(data.name()) || "鸟叔".equals(entity.getName().getString());
-            p.gy = keepHeight ? pt[1] : pt[1] - NORMAL_BAR_LIFT * S * ppu;
+            p.gy = keepHeight ? gy : gy - NORMAL_BAR_LIFT * S * ppu;
             p.ppu = ppu;
             BUF.add(p);
         }
@@ -253,8 +245,10 @@ public final class MobBarScreenRenderer {
         // 远的先画（ppu 小 = 远），近怪的血条覆盖远怪的，屏幕空间没有深度也要有合理叠序
         BUF.sort((a, b) -> Double.compare(a.ppu, b.ppu));
         Font font = Minecraft.getInstance().font;
-        for (Placement p : BUF) {
-            drawOne(context, font, p, cfg);
+        try {
+            for (Placement p : BUF) drawOne(context, font, p, cfg);
+        } finally {
+            BUF.clear();
         }
     }
 
@@ -264,22 +258,20 @@ public final class MobBarScreenRenderer {
         MobHealthData data = p.data;
         double ppu = p.ppu;
         double unit = S * ppu;                       // "旧像素"→GUI 像素（布局系）
-        double ts = TEXT_WORLD_PER_PX * ppu;         // 文字缩放（GUI 像素 / 字体像素）
-        ts = Math.max(0.5, Math.min(6.0, ts));       // 远到糊/近到爆时钳制可读性
+        double ts = HeadHealthStyle.screenTextScale(ppu); // GUI 像素 / 字体像素
         if (BAR_H * unit < 0.75) return;             // 小到画不出：整组不画（旧版此时也≈不可见）
 
         double gx = p.gx;
         double gy = p.gy;
 
-        String hpText = data.percentOnly ? data.hp + "%"
-                : HudNumbers.ratio(data.hp, data.maxHP);
-        int extra = data.percentOnly ? 0 : extraHearts(data);
+        int extra = data.percentOnly || (!cfg.showEnemyExtraHearts && !cfg.showEnemyBar) ? 0 : extraHearts(data);
         int textColor = HeadHealthStyle.alpha(TEXT_WHITE, cfg.enemyTextOpacity);
         double rowY = cfg.showEnemyBar ? NUM_Y : BAR_TOP;
         // 字体最远有最小缩放，行距也跟随实际字号，隐藏行时不留空白。
         double rowStep = Math.max(ROW_STEP * unit, 10 * ts);
         double textY = gy + rowY * unit;
         if (cfg.showEnemyHealthNumbers) {
+            String hpText = data.percentOnly ? data.hp + "%" : HudNumbers.ratio(data.hp, data.maxHP);
             drawScaledText(context, font, hpText, gx, textY, ts, true, textColor);
             textY -= rowStep;
         }
@@ -290,8 +282,9 @@ public final class MobBarScreenRenderer {
         }
         if (cfg.showEnemyArmor) {
             List<MobArmorCollector.Segment> armor = MobArmorCollector.current(p.dataUuid);
-            for (int from = (armor.size() - 1) / 4 * 4; from >= 0 && !armor.isEmpty(); from -= 4) {
-                drawArmorRow(context, font, armor.subList(from, Math.min(from + 4, armor.size())),
+            for (int from = armor.isEmpty() ? -1 : (armor.size() - 1) / ARMOR_PER_ROW * ARMOR_PER_ROW;
+                 from >= 0; from -= ARMOR_PER_ROW) {
+                drawArmorRow(context, font, armor, from, Math.min(from + ARMOR_PER_ROW, armor.size()),
                         gx, textY, ts, cfg.enemyTextOpacity);
                 textY -= rowStep;
             }
@@ -320,13 +313,21 @@ public final class MobBarScreenRenderer {
      * 世界点 → GUI 像素。用相机"视图旋转×投影"矩阵变换相对向量（语义与
      * {@code GameRenderer.projectPointToScreen} 一致），w&lt;0.3 视为在相机身后。
      */
-    private static boolean project(Matrix4f viewProj, Vec3 camPos, Vec3 world,
-                                   double guiW, double guiH, double[] out) {
-        Vector4f v = new Vector4f(
-                (float) (world.x - camPos.x),
-                (float) (world.y - camPos.y),
-                (float) (world.z - camPos.z),
-                1.0f);
+    static boolean project(Matrix4f viewProj, Vec3 camPos, Vec3 world,
+                           double guiW, double guiH, double[] out, Vector4f v) {
+        return project(viewProj, camPos, world.x, world.y, world.z, guiW, guiH, out, v);
+    }
+
+    static double pixelsPerBlock(Matrix4f viewProj, Vec3 camPos, Vec3 anchor, Vec3 right,
+                                 double guiW, double guiH, double anchorX, double[] out, Vector4f v) {
+        if (!project(viewProj, camPos, anchor.x + right.x, anchor.y + right.y, anchor.z + right.z,
+                guiW, guiH, out, v)) return 0;
+        return out[0] - anchorX;
+    }
+
+    private static boolean project(Matrix4f viewProj, Vec3 camPos, double x, double y, double z,
+                                   double guiW, double guiH, double[] out, Vector4f v) {
+        v.set((float) (x - camPos.x), (float) (y - camPos.y), (float) (z - camPos.z), 1.0f);
         viewProj.transform(v);
         if (v.w() < 0.3f) return false;
         double ndcX = v.x() / v.w();
@@ -346,7 +347,7 @@ public final class MobBarScreenRenderer {
      * {@code CameraRenderState}，保证 HUD 投影和实体模型用的是<b>同一套</b>晃动。
      * 任何异常（理论不会发生）回落到无 bob 的旧矩阵，血条只是不跟晃，不会消失。
      */
-    private static Matrix4f bobbedViewProjection(Minecraft mc, Matrix4f out) {
+    static Matrix4f bobbedViewProjection(Minecraft mc, Matrix4f out) {
         try {
             GameRendererAccessor gr = (GameRendererAccessor) mc.gameRenderer;
             GameRenderState state = gr.ctt$getGameRenderState();
@@ -402,36 +403,31 @@ public final class MobBarScreenRenderer {
         double vertSqr = (camPos.y - nearY) * (camPos.y - nearY);
         boolean close = horizSqr <= CLOSE_RANGE * CLOSE_RANGE || vertSqr <= CLOSE_RANGE * CLOSE_RANGE;
 
-        double[] pt = new double[2];
-        boolean anyOnScreen = false;
-        for (int i = 0; i < 8; i++) {
-            Vec3 corner = new Vec3(
-                    (i & 1) == 0 ? x0 : x1,
-                    (i & 2) == 0 ? y0 : y1,
-                    (i & 4) == 0 ? z0 : z1);
-            boolean frontAndOnScreen = project(viewProj, camPos, corner, guiW, guiH, pt)
-                    && pt[0] >= -SCREEN_EPS && pt[0] <= guiW + SCREEN_EPS
-                    && pt[1] >= -SCREEN_EPS && pt[1] <= guiH + SCREEN_EPS;
-            if (frontAndOnScreen) anyOnScreen = true;
-            if (!close) {
-                // 远怪：看全碰撞箱——任何一角在相机身后 / 出屏 / 被方块挡 → 隐藏。
-                if (!frontAndOnScreen) return false;
-                if (!rayClearTo(mc, camPos, corner)) return false;
-            }
-        }
-        // 近处巨型怪（如贴脸的 Boss）角点可能全部出屏，但身体明显可见：中心点补一路采样。
-        if (!anyOnScreen && project(viewProj, camPos, center, guiW, guiH, pt)) {
-            anyOnScreen = pt[0] >= -SCREEN_EPS && pt[0] <= guiW + SCREEN_EPS
-                    && pt[1] >= -SCREEN_EPS && pt[1] <= guiH + SCREEN_EPS;
+        boolean anyOnScreen = close && onScreen(viewProj, camPos, center.x, center.y, center.z, guiW, guiH);
+        for (int i = 0; i < 8 && !(close && anyOnScreen); i++) {
+            boolean visible = onScreen(viewProj, camPos, (i & 1) == 0 ? x0 : x1,
+                    (i & 2) == 0 ? y0 : y1, (i & 4) == 0 ? z0 : z1, guiW, guiH);
+            if (!close && !visible) return false;
+            anyOnScreen |= visible;
         }
         if (!anyOnScreen) return false;
 
-        if (close) {
-            // 近距离豁免"看全碰撞箱"，但"无方块遮挡"照旧：中心 + 头顶锚点视线都必须畅通。
-            if (!rayClearTo(mc, camPos, center)) return false;
-            if (!rayClearTo(mc, camPos, anchor)) return false;
-        }
-        return true;
+        return VISIBILITY.check(mc.level, entity.getUUID(), camPos, anchor, x1 - x0, y1 - y0, z1 - z0, close, () -> {
+            if (close) return rayClearTo(mc, camPos, center) && rayClearTo(mc, camPos, anchor);
+            for (int i = 0; i < 8; i++) {
+                Vec3 corner = new Vec3((i & 1) == 0 ? x0 : x1, (i & 2) == 0 ? y0 : y1, (i & 4) == 0 ? z0 : z1);
+                if (!rayClearTo(mc, camPos, corner)) return false;
+            }
+            return true;
+        });
+    }
+
+    private static boolean onScreen(Matrix4f projection, Vec3 camera, double x, double y, double z,
+                                    double guiW, double guiH) {
+        double[] pt = CORNER_PROJECTED;
+        return project(projection, camera, x, y, z, guiW, guiH, pt, PROJECTION_POINT)
+                && pt[0] >= -SCREEN_EPS && pt[0] <= guiW + SCREEN_EPS
+                && pt[1] >= -SCREEN_EPS && pt[1] <= guiH + SCREEN_EPS;
     }
 
     /** 相机 → 目标点射线是否不被任何方块（含玻璃）阻挡。区块未加载等异常视为畅通。 */
@@ -472,16 +468,21 @@ public final class MobBarScreenRenderer {
     }
 
     private static void drawArmorRow(GuiGraphicsExtractor context, Font font,
-                                     List<MobArmorCollector.Segment> segments, double x, double y,
-                                     double scale, int opacity) {
+                                     List<MobArmorCollector.Segment> segments, int from, int end,
+                                     double x, double y, double scale, int opacity) {
         double gap = Math.max(1, font.width(" ") * scale * 0.75);
-        double width = gap * (segments.size() - 1);
-        for (var segment : segments) width += font.width(segment.text) * scale;
+        double width = gap * (end - from - 1);
+        for (int i = from; i < end; i++) {
+            int textWidth = font.width(segments.get(i).text);
+            ARMOR_WIDTHS[i - from] = textWidth;
+            width += textWidth * scale;
+        }
         double cursor = x - width / 2;
-        for (var segment : segments) {
+        for (int i = from; i < end; i++) {
+            var segment = segments.get(i);
             drawScaledText(context, font, segment.text, cursor, y, scale, false,
                     HeadHealthStyle.alpha(segment.argb, opacity));
-            cursor += font.width(segment.text) * scale + gap;
+            cursor += ARMOR_WIDTHS[i - from] * scale + gap;
         }
     }
 
@@ -579,15 +580,24 @@ public final class MobBarScreenRenderer {
      */
     private static ResolvedData resolvePsyCloneData(Minecraft mc, Entity clone,
                                                     Map<UUID, MobHealthData> map) {
-        Entity boss = findPsyBossEntity(mc, clone);
-        if (boss != null) {
-            if (PSY_BOSS_MEMORY.size() > 64) PSY_BOSS_MEMORY.clear();
-            PSY_BOSS_MEMORY.put(clone.getUUID(), boss.getUUID());
-        } else {
-            UUID remembered = PSY_BOSS_MEMORY.get(clone.getUUID());
-            if (remembered != null) boss = mc.level.getEntity(remembered);
+        UUID cloneUuid = clone.getUUID();
+        long tick = mc.level.getGameTime();
+        PsyLink link;
+        synchronized (PSY_BOSS_MEMORY) {
+            link = PSY_BOSS_MEMORY.get(cloneUuid);
         }
-        UUID bossUuid = boss != null ? boss.getUUID() : PSY_BOSS_MEMORY.get(clone.getUUID());
+        Entity boss = null;
+        if (link == null || tick < link.searchTick() || tick - link.searchTick() >= PSY_SEARCH_INTERVAL_TICKS) {
+            boss = findPsyBossEntity(mc, clone);
+            UUID remembered = link == null ? null : link.bossUuid();
+            link = new PsyLink(boss != null ? boss.getUUID() : remembered, tick);
+            synchronized (PSY_BOSS_MEMORY) {
+                PSY_BOSS_MEMORY.put(cloneUuid, link);
+                if (PSY_BOSS_MEMORY.size() > 64) PSY_BOSS_MEMORY.pollFirstEntry();
+            }
+        }
+        UUID bossUuid = link.bossUuid();
+        if (boss == null && bossUuid != null) boss = mc.level.getEntity(bossUuid);
         if (bossUuid == null) return null;
 
         MobHealthData bossData = map.get(bossUuid);
@@ -603,8 +613,10 @@ public final class MobBarScreenRenderer {
         return null;
     }
 
-    /** 分身→本体 UUID 记忆：本体离开客户端加载范围后仍能持续镜像本体血量。 */
-    private static final Map<UUID, UUID> PSY_BOSS_MEMORY = new java.util.concurrent.ConcurrentHashMap<>();
+    // 只缓存关联结果，血量仍实时读取。包含未找到的结果，避免每帧反复扫描实体。
+    private static final int PSY_SEARCH_INTERVAL_TICKS = 5;
+    private record PsyLink(UUID bossUuid, long searchTick) {}
+    private static final LinkedHashMap<UUID, PsyLink> PSY_BOSS_MEMORY = new LinkedHashMap<>(16, 0.75f, true);
 
     /**
      * 找最近的正式 Psy 本体。v8.6.1 判定放宽：
@@ -690,7 +702,10 @@ public final class MobBarScreenRenderer {
     /** 世界切换 / 断线时与 gizmo 通道保持一致的清理点。 */
     public static void reset() {
         BUF.clear();
-        PSY_BOSS_MEMORY.clear();
+        VISIBILITY.reset();
+        synchronized (PSY_BOSS_MEMORY) {
+            PSY_BOSS_MEMORY.clear();
+        }
         EXTRA_HEART_PEAKS.clear();
     }
 }

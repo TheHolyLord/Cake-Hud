@@ -12,7 +12,11 @@ public final class StatRowIdentity {
 
     public static String of(Component row) {
         String translation = translation(row);
-        if (translation != null) return "translate:" + translation;
+        if (translation != null) {
+            String id = "translate:" + translation.replace("ctt-health-display.stat.status_override.",
+                    "ctt-health-display.stat.status.");
+            return com.ctt.healthdisplay.health.StatStatus.migrateRowId(id);
+        }
         String hint = hoverKey(row);
         if (hint != null) {
             if (hint.equals("view_stats_19")) hint = "view_stats_20";

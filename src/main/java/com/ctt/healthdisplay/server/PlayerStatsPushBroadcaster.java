@@ -63,16 +63,15 @@ public final class PlayerStatsPushBroadcaster {
         if (server == null) return;
         ServerConfig cfg = ServerConfig.INSTANCE;
         if (!cfg.serverPushStatsEnabled) {
-            if (!LAST_SENT.isEmpty()) LAST_SENT.clear();
+            if (!LAST_SENT.isEmpty() || !LAST_SEND_MS.isEmpty()) reset();
             return;
         }
         int interval = Math.max(1, cfg.serverPushStatsIntervalTicks);
         if (++tickCounter < interval) return;
         tickCounter = 0;
 
-        // 非 CTT 地图：没 RedHearts objective → 跳过（datapack 没维护数据，构造没意义）。
-        if (!ScoreboardReader.hasObjective(server.getScoreboard(), "RedHearts")) {
-            if (!LAST_SENT.isEmpty()) LAST_SENT.clear();
+        if (!supportsStats(server)) {
+            reset();
             return;
         }
 
@@ -96,7 +95,13 @@ public final class PlayerStatsPushBroadcaster {
         }
     }
 
+    private static boolean supportsStats(MinecraftServer server) {
+        return ScoreboardReader.hasObjective(server.getScoreboard(), "RedHearts")
+                || ViewStatsScheduler.supportsMap(server);
+    }
+
     private static void processPlayer(ServerPlayer player) {
+        if (!ServerPlayNetworking.canSend(player, PlayerStatsPayload.ID)) return;
         PlayerStatsPayload payload = ViewStatsBuilder.build(player);
         Snapshot now = Snapshot.of(payload);
         Snapshot prev = LAST_SENT.get(player.getUUID());
@@ -118,10 +123,11 @@ public final class PlayerStatsPushBroadcaster {
      * 玩家 JOIN 时强制推一次完整 payload，让客户端不必等到下一个 tick 才有 fresh 数据。
      * 单独入口（不走 tickPushIfDue 的 throttle / 差量）。
      */
-    public static void onPlayerJoin(ServerPlayer player) {
+    public static void onPlayerJoin(MinecraftServer server, ServerPlayer player) {
         if (player == null) return;
         ServerConfig cfg = ServerConfig.INSTANCE;
-        if (!cfg.serverPushStatsEnabled) return;
+        if (!cfg.serverPushStatsEnabled || !ServerPlayNetworking.canSend(player, PlayerStatsPayload.ID)) return;
+        if (!supportsStats(server)) return;
         try {
             PlayerStatsPayload payload = ViewStatsBuilder.build(player);
             LAST_SENT.put(player.getUUID(), Snapshot.of(payload));
@@ -133,6 +139,12 @@ public final class PlayerStatsPushBroadcaster {
         }
     }
 
+    static void reset() {
+        LAST_SENT.clear();
+        LAST_SEND_MS.clear();
+        tickCounter = 0;
+    }
+
     /** 客户端 DISCONNECT 服务端侧钩子，防止 LAST_SENT 泄漏占用同 UUID 重连后残留。 */
     public static void onPlayerDisconnect(UUID uuid) {
         LAST_SENT.remove(uuid);
@@ -140,20 +152,14 @@ public final class PlayerStatsPushBroadcaster {
     }
 
     /**
-     * 差量判定专用 snapshot：4 心 + lines。lines 用 {@link Component#getString} 字面量做比对，
-     * 与 {@link MobHealthBroadcaster#textEquivalent} 同款逻辑——同 tick 同玩家同分数构造出的
-     * MutableText 引用不同但字面量相同，按字面量比对避免每 tick 误推 ~3 KB 包。
+     * 对比属性数值、翻译键和样式。数据包重载后，即使译名相同，颜色变化也会即时同步。
      */
     private record Snapshot(int red, int soul, int black, int blue,
-                            int cracked, int pink, List<String> lineStrings) {
+                            int cracked, int pink, List<Component> lines) {
 
         static Snapshot of(PlayerStatsPayload p) {
-            List<Component> lines = p.lines();
-            List<String> strs = new java.util.ArrayList<>(lines.size());
-            for (Component t : lines) strs.add(t == null ? "" : t.getString());
             return new Snapshot(p.redHearts(), p.soulHearts(), p.blackHearts(), p.blueHearts(),
-                    p.crackedHearts(), p.pinkHearts(),
-                    java.util.Collections.unmodifiableList(strs));
+                    p.crackedHearts(), p.pinkHearts(), List.copyOf(p.lines()));
         }
 
         boolean equalsSnapshot(Snapshot other) {
@@ -161,7 +167,7 @@ public final class PlayerStatsPushBroadcaster {
             return red == other.red && soul == other.soul
                     && black == other.black && blue == other.blue
                     && cracked == other.cracked && pink == other.pink
-                    && Objects.equals(lineStrings, other.lineStrings);
+                    && Objects.equals(lines, other.lines);
         }
     }
 }

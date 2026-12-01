@@ -1,4 +1,4 @@
-# Cake Tower HUD 2.0.2
+# Cake Tower HUD 2.0.4
 
 Cake Tower HUD 为《蛋糕塔》第三章（Cake Team Towers Chapter 3）制作。HUD 指游玩时叠在画面上的信息面板。这个模组把自己的状态、队友血量、角色属性和战斗数据集中在画面上，爬塔时可以一眼查看。
 
@@ -12,7 +12,7 @@ Cake Tower HUD 为《蛋糕塔》第三章（Cake Team Towers Chapter 3）制作
 
 ## 安装与使用
 
-1. 适用于 Minecraft `26.3`、Java `25` 和 Fabric。Fabric 是给游戏装模组的底座。把 `cake-tower-hud-2.0.2.jar` 和适用于 `26.3` 的 Fabric API 一起放入 `mods` 文件夹，升级时先移出旧版。
+1. 适用于 Minecraft `26.3`、Java `25` 和 Fabric。Fabric 是给游戏装模组的底座。把 `cake-tower-hud-2.0.4.jar` 和适用于 `26.3` 的 Fabric API 一起放入 `mods` 文件夹，升级时先移出旧版。
 2. 进游戏按 `F8` 打开设置。可以调整两个面板的位置、头顶血条长度，也可以切换数字简写和各项提示。`H` 切换自定义血条，`J` 切换背包外的属性面板，`K` 切换 Boss 栏显示，`N` 打开战斗统计表。这些键可在游戏的控制设置里修改。
 3. 自己安装就可以使用客户端功能。服务器可选装同一份模组以同步敌人血量、玩家属性、队友各类心与碎心以及 NPC 标记。服务器未安装时，显示内容取决于地图发给客户端的数据。
 

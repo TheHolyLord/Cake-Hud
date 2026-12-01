@@ -34,7 +34,8 @@ import com.ctt.healthdisplay.network.PlayerStatsPayload;
 import com.ctt.healthdisplay.network.StagePayload;
 import com.ctt.healthdisplay.network.StatsSnapshotPayload;
 import com.ctt.healthdisplay.network.TeamHeartsPayload;
-import com.ctt.healthdisplay.server.DamageProbe;
+import com.ctt.healthdisplay.network.ViewStatsModePayload;
+import com.ctt.healthdisplay.stats.LocalStats;
 import net.minecraft.network.chat.Style;
 import net.minecraft.ChatFormatting;
 import net.fabricmc.api.ClientModInitializer;
@@ -166,6 +167,11 @@ public class CttHealthDisplay implements ClientModInitializer {
             ClientMobHealthCache.recordNpcs(payload.entities());
         });
 
+        ClientPlayNetworking.registerGlobalReceiver(ViewStatsModePayload.ID, (payload, ctx) ->
+                ctx.client().execute(() -> statsData.handleViewStatsAction(payload.action())));
+        ClientPlayNetworking.registerGlobalReceiver(com.ctt.healthdisplay.network.EnemyBossBarsPayload.ID,
+                (payload, ctx) -> ctx.client().execute(() -> HealthData.setEnemyBossBarTypes(payload.bars())));
+
         // v8.4.0 · 服务端属性 push payload。集成服务器 / dedicated client 双注册保险。
         // receiver 切到客户端线程灌 StatsData —— 该对象的字段同时被 HudRenderCallback /
         // ClientReceiveMessageEvents 读写，必须走 client.execute 保证单线程。
@@ -208,7 +214,9 @@ public class CttHealthDisplay implements ClientModInitializer {
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             ClientStageLocation.reset();
             ClientStageProbe.reset();
-            healthData.resetCoinData();
+            healthData.resetWorld();
+            MobBarScreenRenderer.reset();
+            TeammateWorldRenderer.reset();
             ClientStatsCache.reset();
             ClientDamageProbe.INSTANCE.resetForDisconnect();
             com.ctt.healthdisplay.client.ClientStageDetector.onDisconnect();
@@ -219,6 +227,10 @@ public class CttHealthDisplay implements ClientModInitializer {
             // /trigger ViewStats（避免空白期）；ClientTeamHeartsCache 同步清空，让队友
             // 头顶条立刻退回 v8.3.x 单色多槽。
             ClientStatsPushCache.reset();
+            statsData.reset();
+            HealthData.setEnemyBossBarTypes(Map.of());
+            autoStatsTimer = 0;
+            prevAllHearts = -1;
             ClientTeamHeartsCache.reset();
             com.ctt.healthdisplay.client.ActionBarCapture.reset();
             // 头顶护甲聚合缓存同理：换服后旧怪的护甲段不该出现在新局的怪身上
@@ -235,7 +247,7 @@ public class CttHealthDisplay implements ClientModInitializer {
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             ClientDamageProbe.INSTANCE.freezeCurrentStage();
-            CdpPersistence.save(ClientDamageProbe.INSTANCE.captureSnapshot());
+            CdpPersistence.finish(ClientDamageProbe.INSTANCE.captureSnapshot());
         });
 
         openConfigKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
@@ -484,16 +496,17 @@ public class CttHealthDisplay implements ClientModInitializer {
                 handleStatsTableToggle(client);
             }
             // v6.3.0 · actionbar 只在 session 活跃且面板 Screen 未打开时显示（避免遮挡）
-            if (DamageProbe.isSessionActive() && !(client.gui.screen() instanceof DamagePanelScreen)
+            LocalStats local = LocalStats.current();
+            if (local != null && local.isProbeActive() && !(client.gui.screen() instanceof DamagePanelScreen)
                     && !HudRenderGate.shouldSuppressModHud(statsData)) {
-                renderDmgSessionActionbar(client);
+                renderDmgSessionActionbar(client, local);
             }
             ModConfig config = ModConfig.INSTANCE;
             // v8.4.0 · 服务端属性 push 接管的快路径：fresh 期间完全跳过本节，
             // 不发 /trigger ViewStats，也不累 autoStatsTimer，保证切服 fresh → stale 时
             // 不会因为残留 autoStatsTimer 立刻发命令。prevAllHearts 仍要刷新避免下次
             // fresh 失效时把"自从 fresh 起的全部 HP 变化"误判为单 tick 大跳。
-            if (ClientStatsPushCache.isFresh() || ClientStatsPushCache.isServerMode()) {
+            if (statsData.usesServerViewStats() || ClientStatsPushCache.isFresh() || ClientStatsPushCache.isServerMode()) {
                 // 服务端属性推送一旦被确认，整个连接期间都不再发自动 /trigger ViewStats；
                 // 即使某一瞬间网络延迟让 fresh 窗口过期，也不能回退到客户端定时指令。
                 prevAllHearts = healthData.allHearts;
@@ -557,11 +570,11 @@ public class CttHealthDisplay implements ClientModInitializer {
         }
     }
 
-    private static void renderDmgSessionActionbar(net.minecraft.client.Minecraft client) {
+    private static void renderDmgSessionActionbar(net.minecraft.client.Minecraft client, LocalStats local) {
         if (client.player == null) return;
-        long total = DamageProbe.getLiveTotal();
-        int events = DamageProbe.getLiveEvents();
-        double durSec = (System.currentTimeMillis() - DamageProbe.getSessionStartMs()) / 1000.0;
+        long total = local.probeTotal();
+        int events = local.probeEvents();
+        double durSec = (System.currentTimeMillis() - local.probeStartMs()) / 1000.0;
         String text = String.format("\u25c6 \u7edf\u8ba1\u4e2d: %d \u4f24\u5bb3 / %d \u547d\u4e2d / %.1fs",
                 total, events, durSec);
         client.gui.hud.setOverlayMessage(

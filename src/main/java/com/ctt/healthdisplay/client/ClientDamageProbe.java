@@ -4,7 +4,7 @@ import com.ctt.healthdisplay.client.probe.AttributionHook;
 import com.ctt.healthdisplay.client.probe.FilterHook;
 import com.ctt.healthdisplay.client.probe.ParticleObservation;
 import com.ctt.healthdisplay.config.ModConfig;
-import com.ctt.healthdisplay.server.StageKey;
+import com.ctt.healthdisplay.stats.StageKey;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.Entity;
@@ -701,16 +701,23 @@ public final class ClientDamageProbe {
     }
 
     /**
-     * 切服 / 断线时调用：先 freeze 当前关 + save 落盘，再走原有 clearAll 重置内存。
-     * <p>v8.1.0 起：在清空之前一定先把"当前关进行中数据"封冻 + 落盘——否则用户
-     * 在某关打到一半切服，那关数据就没了；现在它会先写入 stageHistoryDealt/Kills/DurMs
-     * 落盘，下次启动 load 时回到内存历史桶。
+     * 切服或断线时先归入当前关的统计，再提交保存。全局累计和历史留在内存里供下次连接使用。
      */
     public void resetForDisconnect() {
-        freezeCurrentStage();
-        CdpPersistence.save(captureSnapshot());
-        clearAll();
-        dungeonNames.clear();
+        if (currentStageKey != null) {
+            freezeCurrentStage();
+            CdpPersistence.save(captureSnapshot());
+        }
+        // 全局累计与关卡历史跨服务器保留。只释放连接内的临时数据。
+        entityToLastScore.clear();
+        lastHpByUuid.clear();
+        lastNameByUuid.clear();
+        java.util.Arrays.fill(dpsRing, 0L);
+        dpsRingTick = 0;
+        stageTotal = 0;
+        stageKills = 0;
+        takenGlobal = 0;
+        takenCount = 0;
         currentStageKey = null;
         currentStageStartMs = 0L;
         lastTickCounter = -1L;
